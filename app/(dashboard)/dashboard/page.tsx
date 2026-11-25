@@ -73,6 +73,16 @@ function weekChange(values: number[]): number | null {
   return change(sum(values.slice(-7)), sum(values.slice(-14, -7)))
 }
 
+/** Locul celor patru cifre cât se încarcă (primul card e negru). */
+function CardsSkeleton() {
+  return (
+    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4 lg:gap-4">
+      <div className="h-[236px] animate-pulse rounded-[1.6rem] bg-neutral-900" />
+      {[0, 1, 2].map(i => <Skeleton key={i} className="h-[236px] rounded-[1.6rem]" />)}
+    </div>
+  )
+}
+
 export default function DashboardPage() {
   const { data: session } = useSession()
   const { t, intlLocale } = useT()
@@ -164,10 +174,7 @@ export default function DashboardPage() {
     return (
       <div>
         <div className="mb-7 space-y-2.5"><Skeleton className="h-4 w-56" /><Skeleton className="h-10 w-96 max-w-full" /></div>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4 lg:gap-4">
-          <div className="h-[236px] animate-pulse rounded-[1.6rem] bg-neutral-900" />
-          {[0, 1, 2].map(i => <Skeleton key={i} className="h-[236px] rounded-[1.6rem]" />)}
-        </div>
+        <CardsSkeleton />
         <Skeleton className="mt-6 h-[420px] rounded-[1.75rem]" />
       </div>
     )
@@ -272,7 +279,9 @@ export default function DashboardPage() {
         </>
       )}
 
-      <StatCards stats={stats} />
+      {/* Ce cifre se arată depinde de plan (rulează reclame sau nu). Prezentarea vine de obicei mai repede decât
+          planul, iar fără așteptare cardurile arătau întâi venitul de pe site, apoi pe cel din reclame */}
+      {planLoading ? <CardsSkeleton /> : <StatCards stats={stats} />}
 
       {/* Ce ai de făcut: lansarea sau ce aduc reclamele */}
       <div className="mt-6">
