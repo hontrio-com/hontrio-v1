@@ -1,7 +1,7 @@
 'use client'
 
 import Link from 'next/link'
-import { ArrowLeft, Search } from 'lucide-react'
+import { ArrowLeft, Search, X } from 'lucide-react'
 import { useT } from '@/lib/i18n/context'
 import { NavLink } from '@/components/app/shell/sidebar'
 import { ADMIN_NAV, activeAdminItem } from '@/components/app/shell/admin-nav'
@@ -11,12 +11,14 @@ import { ADMIN_NAV, activeAdminItem } from '@/components/app/shell/admin-nav'
 // (designul Bezeno), cu drumul înapoi spre platformă în locul butonului negru.
 // =============================================
 
-export function AdminSidebar({ pathname, user, layoutId, onNavigate, onSearch }: {
+export function AdminSidebar({ pathname, user, layoutId, onNavigate, onSearch, onClose }: {
   pathname: string
   user: { name: string; email: string }
   layoutId: string
   onNavigate: () => void
   onSearch: () => void
+  /** Pe telefon: închiderea meniului, în dreapta logo-ului. */
+  onClose?: () => void
 }) {
   const { t } = useT()
   const current = activeAdminItem(pathname)
@@ -29,6 +31,12 @@ export function AdminSidebar({ pathname, user, layoutId, onNavigate, onSearch }:
           <img src="/logo-black.png" alt="Hontrio" className="h-[22px] w-auto select-none" draggable={false} />
         </Link>
         <span className="rounded-full bg-black px-2 py-0.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-white">{t('admin.layout_badge')}</span>
+        {onClose && (
+          <button type="button" onClick={onClose} aria-label={t('sidebar.close_menu')}
+            className="-mr-1.5 ml-auto grid size-9 place-items-center rounded-full text-neutral-500 outline-none hover:bg-neutral-100 hover:text-black focus-visible:ring-[3px] focus-visible:ring-black/15">
+            <X className="size-[18px]" />
+          </button>
+        )}
       </div>
 
       <Link href="/dashboard" onClick={onNavigate}

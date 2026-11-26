@@ -30,5 +30,8 @@
   "connected": "connected",
   "section_ads": "Advertising",
   "section_store": "Store",
-  "close_menu": "Close menu"
+  "close_menu": "Close menu",
+  "menu_title": "Platform menu",
+  "tab_home": "Home",
+  "bottom_nav": "Main pages"
 }

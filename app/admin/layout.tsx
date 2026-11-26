@@ -4,8 +4,8 @@ import { useEffect, useState } from 'react'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { useSession } from 'next-auth/react'
-import { AnimatePresence, motion } from 'framer-motion'
-import { Menu, X } from 'lucide-react'
+import { Drawer } from 'vaul'
+import { Menu } from 'lucide-react'
 import { useT } from '@/lib/i18n/context'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { AdminSidebar } from '@/components/app/shell/admin-sidebar'
@@ -15,8 +15,11 @@ import { Toaster } from '@/components/app/toaster'
 
 // =============================================
 // Rama panoului de administrare: aceeași construcție ca rama platformei
-// (designul Bezeno), doar cu paginile de administrare în meniu.
+// (designul Bezeno), doar cu paginile de administrare în meniu și fără bara
+// de jos de pe telefon.
 // =============================================
+
+const DESKTOP = '(min-width: 1024px)'
 
 export default function AdminLayout({ children }: { children: React.ReactNode }) {
   const { data: session } = useSession()
@@ -38,9 +41,18 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
+  // Pe ecran mare meniul de telefon nu se vede: dacă fereastra se lărgește cât e deschis, se închide
+  useEffect(() => {
+    const media = window.matchMedia(DESKTOP)
+    const onChange = () => { if (media.matches) setMenuAt(null) }
+    media.addEventListener('change', onChange)
+    return () => media.removeEventListener('change', onChange)
+  }, [])
+
   const user = { name: session?.user?.name || t('settings.default_user'), email: session?.user?.email || '' }
-  const sidebar = (layoutId: string, onNavigate: () => void) => (
-    <AdminSidebar pathname={pathname} user={user} layoutId={layoutId} onNavigate={onNavigate} onSearch={() => { setMobileOpen(false); setSearchOpen(true) }} />
+  const sidebar = (layoutId: string, onNavigate: () => void, onClose?: () => void) => (
+    <AdminSidebar pathname={pathname} user={user} layoutId={layoutId} onNavigate={onNavigate} onClose={onClose}
+      onSearch={() => { setMobileOpen(false); setSearchOpen(true) }} />
   )
 
   return (
@@ -50,30 +62,27 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
           {sidebar('admin-nav-desktop', () => {})}
         </aside>
 
-        <div className="fixed inset-x-0 top-0 z-40 flex h-14 items-center justify-between border-b border-line bg-white/80 px-4 backdrop-blur-xl lg:hidden">
-          <Link href="/admin/stats" className="flex items-center">
+        {/* Bara de sus, pe telefon: meniul și logo-ul la mijloc, ca în platformă */}
+        <div className="fixed inset-x-0 top-0 z-40 grid h-14 grid-cols-[1fr_auto_1fr] items-center border-b border-line bg-white/80 px-4 backdrop-blur-xl lg:hidden">
+          <button type="button" onClick={() => setMobileOpen(true)} aria-label={t('sidebar.open_menu')}
+            className="grid size-9 place-items-center justify-self-start rounded-full border border-line bg-white outline-none focus-visible:ring-[3px] focus-visible:ring-black/15">
+            <Menu className="size-4" />
+          </button>
+          <Link href="/admin/stats" className="flex items-center rounded-lg outline-none focus-visible:ring-[3px] focus-visible:ring-black/15">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img src="/logo-black.png" alt="Hontrio" className="h-5 w-auto" />
           </Link>
-          <button onClick={() => setMobileOpen(true)} className="grid size-9 place-items-center rounded-full border border-line bg-white" aria-label={t('sidebar.open_menu')}>
-            <Menu className="size-4" />
-          </button>
         </div>
-        <AnimatePresence>
-          {mobileOpen && (
-            <>
-              <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={() => setMobileOpen(false)}
-                className="fixed inset-0 z-50 bg-black/30 backdrop-blur-sm lg:hidden" />
-              <motion.aside initial={{ x: '-100%' }} animate={{ x: 0 }} exit={{ x: '-100%' }} transition={{ type: 'spring', stiffness: 380, damping: 38 }}
-                className="fixed inset-y-0 left-0 z-50 w-[86%] max-w-[320px] bg-rail shadow-2xl lg:hidden">
-                <button onClick={() => setMobileOpen(false)} className="absolute right-3 top-4 z-10 grid size-9 place-items-center rounded-full hover:bg-neutral-100" aria-label={t('sidebar.close_menu')}>
-                  <X className="size-4" />
-                </button>
-                {sidebar('admin-nav-mobile', () => setMobileOpen(false))}
-              </motion.aside>
-            </>
-          )}
-        </AnimatePresence>
+        <Drawer.Root open={mobileOpen} onOpenChange={setMobileOpen} direction="left">
+          <Drawer.Portal>
+            <Drawer.Overlay className="fixed inset-0 z-50 bg-neutral-950/30 lg:hidden" />
+            <Drawer.Content aria-describedby={undefined}
+              className="app fixed inset-y-0 left-0 z-50 w-[86%] max-w-[320px] bg-rail shadow-2xl outline-none lg:hidden">
+              <Drawer.Title className="sr-only">{t('sidebar.menu_title')}</Drawer.Title>
+              {sidebar('admin-nav-mobile', () => setMobileOpen(false), () => setMobileOpen(false))}
+            </Drawer.Content>
+          </Drawer.Portal>
+        </Drawer.Root>
 
         <main className="min-w-0 flex-1 px-4 pb-16 pt-20 sm:px-6 lg:px-10 lg:pt-8">
           <div className="mx-auto w-full max-w-6xl">{children}</div>

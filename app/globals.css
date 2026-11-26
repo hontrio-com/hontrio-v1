@@ -261,6 +261,13 @@
   transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
 }
 
+/* Ferestrele mici (notificările, meniul magazinului, perioada) se așază din prima lângă butonul lor. Radix le
+   mută cu `transform`, iar regula de mai sus le făcea să zboare din colțul paginii până acolo. Cum apar se
+   spune în components/app/float.ts */
+[data-radix-popper-content-wrapper] {
+  transition: none;
+}
+
 /* Glass effect utility */
 .glass {
   background: rgba(255, 255, 255, 0.8);

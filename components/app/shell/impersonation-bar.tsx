@@ -34,7 +34,8 @@ export function ImpersonationBar() {
   }
 
   return (
-    <div className="pointer-events-none fixed inset-x-0 bottom-4 z-[70] flex justify-center px-4 pb-[env(safe-area-inset-bottom)]">
+    // Pe telefon, deasupra barei de jos a platformei
+    <div className="pointer-events-none fixed inset-x-0 bottom-[calc(6rem+env(safe-area-inset-bottom))] z-[70] flex justify-center px-4 lg:bottom-[calc(1rem+env(safe-area-inset-bottom))]">
       <div role="status" className="pointer-events-auto flex max-w-full items-center gap-3 rounded-full bg-neutral-950 py-1.5 pl-4 pr-1.5 text-white shadow-2xl ring-1 ring-white/10">
         <Eye className="size-4 shrink-0 text-white/60" />
         <p className="min-w-0 truncate text-[13px]">

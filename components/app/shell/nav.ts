@@ -43,6 +43,17 @@ export const NAV: NavGroup[] = [
   },
 ]
 
+/**
+ * Bara de jos, pe telefon: paginile folosite cel mai des, cu iconițele din meniu. Prezentarea generală are acolo o
+ * etichetă scurtă; Recomandările, Suportul și restul rămân în meniul din stânga sus.
+ */
+const BOTTOM_HREFS: Record<string, string | null> = {
+  '/dashboard': 'sidebar.tab_home', '/campaigns': null, '/reports': null, '/products': null, '/settings': null,
+}
+export const BOTTOM_TABS: NavItem[] = NAV.flatMap(g => g.items)
+  .filter(i => i.href in BOTTOM_HREFS)
+  .map(i => ({ ...i, label: BOTTOM_HREFS[i.href] ?? i.label }))
+
 /** Pagina din meniu în care e omul acum (cea mai lungă potrivire de adresă). */
 export function activeItem(pathname: string, admin: boolean): NavItem | null {
   const all = NAV.filter(g => !g.admin || admin).flatMap(g => g.items)

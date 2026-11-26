@@ -3,10 +3,11 @@
 import Link from 'next/link'
 import { DropdownMenu } from 'radix-ui'
 import { motion } from 'framer-motion'
-import { Check, ChevronsUpDown, LogOut, Megaphone, Plus, Search, ShoppingBag, Store } from 'lucide-react'
+import { Check, ChevronsUpDown, LogOut, Megaphone, Plus, Search, ShoppingBag, Store, X } from 'lucide-react'
 import { useLocale } from '@/lib/i18n/context'
 import { cn } from '@/lib/utils'
 import NotificationBell from '@/components/notification-bell'
+import { popIn } from '@/components/app/float'
 import { NAV, activeItem, type NavItem } from '@/components/app/shell/nav'
 import { PLATFORM_NAME, storeLabel, type StoreItem } from '@/components/app/shell/stores'
 
@@ -30,10 +31,12 @@ type Props = {
   onLogout: () => void
   /** Id unic pentru pastila paginii active (meniul de pe telefon are altul). */
   layoutId: string
+  /** Pe telefon: închiderea meniului, lângă clopoțel. */
+  onClose?: () => void
 }
 
 const menuItem = 'flex cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] text-neutral-700 outline-none data-[highlighted]:bg-neutral-100 data-[highlighted]:text-neutral-950'
-const menuContent = 'app z-50 min-w-[248px] rounded-2xl border border-line bg-white p-1.5 shadow-[0_24px_60px_-20px_rgba(0,0,0,0.3)] data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-[0.98]'
+const menuContent = cn('app z-50 min-w-[248px] rounded-2xl border border-line bg-white p-1.5 shadow-[0_24px_60px_-20px_rgba(0,0,0,0.3)]', popIn)
 
 export function Sidebar(p: Props) {
   const { t } = useLocale()
@@ -41,13 +44,21 @@ export function Sidebar(p: Props) {
 
   return (
     <div className="flex h-full flex-col px-4 pb-4 pt-5">
-      {/* Logo-ul și notificările */}
-      <div className="flex items-center justify-between px-2">
+      {/* Logo-ul și notificările (pe telefon, și închiderea meniului) */}
+      <div className="flex items-center justify-between gap-2 px-2">
         <Link href="/dashboard" onClick={p.onNavigate} className="flex items-center rounded-lg outline-none focus-visible:ring-[3px] focus-visible:ring-black/15">
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img src="/logo-black.png" alt="Hontrio" className="h-[22px] w-auto select-none" draggable={false} />
         </Link>
-        <NotificationBell />
+        <div className="flex items-center gap-1">
+          <NotificationBell />
+          {p.onClose && (
+            <button type="button" onClick={p.onClose} aria-label={t('sidebar.close_menu')}
+              className="-mr-1.5 grid size-9 place-items-center rounded-full text-neutral-500 outline-none hover:bg-neutral-100 hover:text-black focus-visible:ring-[3px] focus-visible:ring-black/15">
+              <X className="size-[18px]" />
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Acțiunea principală */}

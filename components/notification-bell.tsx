@@ -9,6 +9,7 @@ import { translateStored } from '@/lib/i18n/stored'
 import { cn } from '@/lib/utils'
 import { Badge } from '@/components/app/badge'
 import { Button, textActionStyles } from '@/components/app/button'
+import { popIn } from '@/components/app/float'
 import { useNow } from '@/components/app/time'
 
 // =============================================
@@ -122,7 +123,7 @@ export default function NotificationBell() {
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Content align="end" sideOffset={8} collisionPadding={16}
-          className="app z-50 w-[min(400px,calc(100vw-2rem))] overflow-hidden rounded-xl border border-neutral-200/80 bg-white shadow-pop data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-[0.98] data-[state=closed]:animate-out data-[state=closed]:fade-out-0">
+          className={cn('app z-50 w-[min(400px,calc(100vw-2rem))] overflow-hidden rounded-xl border border-neutral-200/80 bg-white shadow-pop', popIn)}>
           <div className="flex items-center justify-between gap-3 border-b border-neutral-100 px-4 py-3">
             <div className="flex items-center gap-2">
               <p className="text-[14px] font-semibold text-neutral-900">{t('notifications.title')}</p>

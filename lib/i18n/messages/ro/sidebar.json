@@ -30,5 +30,8 @@
   "connected": "conectat",
   "section_ads": "Reclame",
   "section_store": "Magazin",
-  "close_menu": "Închide meniul"
+  "close_menu": "Închide meniul",
+  "menu_title": "Meniul platformei",
+  "tab_home": "Acasă",
+  "bottom_nav": "Paginile principale"
 }

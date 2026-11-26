@@ -4,22 +4,28 @@ import { useEffect, useState } from 'react'
 import Link from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
 import { useSession, signOut } from 'next-auth/react'
-import { AnimatePresence, motion } from 'framer-motion'
-import { Menu, Plus, X } from 'lucide-react'
+import { Drawer } from 'vaul'
+import { Menu, Plus } from 'lucide-react'
 import { useT } from '@/lib/i18n/context'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { useAvatar } from '@/hooks/use-avatar'
 import { Sidebar } from '@/components/app/shell/sidebar'
+import { BottomBar } from '@/components/app/shell/bottom-bar'
 import { CommandMenu } from '@/components/app/shell/command-menu'
 import { Toaster } from '@/components/app/toaster'
 import { useStores } from '@/components/app/shell/stores'
 import { TermsUpdateBanner } from '@/components/app/shell/terms-update-banner'
 
 // =============================================
-// Rama platformei, în designul Bezeno: meniul fix în stânga (pe telefon, o
-// bară sus și meniul care glisează din stânga), iar pagina pe un fundal gri
-// foarte deschis, centrată. Căutarea universală se deschide cu ⌘K / Ctrl+K.
+// Rama platformei, în designul Bezeno: meniul fix în stânga, iar pagina pe un
+// fundal gri foarte deschis, centrată. Pe telefon: sus meniul (în stânga),
+// logo-ul la mijloc și campania nouă (în dreapta); meniul glisează din stânga
+// (vaul, ca panourile laterale: se închide și trăgându-l înapoi), iar jos stă
+// bara cu paginile folosite cel mai des. Căutarea universală se deschide cu
+// ⌘K / Ctrl+K.
 // =============================================
+
+const DESKTOP = '(min-width: 1024px)'
 
 export default function DashboardLayout({ children }: { children: React.ReactNode }) {
   const { data: session } = useSession()
@@ -54,8 +60,17 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
-  const sidebar = (layoutId: string, onNavigate: () => void) => (
-    <Sidebar pathname={pathname} admin={admin} layoutId={layoutId} onNavigate={onNavigate}
+  // Pe ecran mare meniul de telefon nu se vede: dacă fereastra se lărgește cât e deschis, se închide (altfel pagina
+  // ar rămâne blocată în spatele lui)
+  useEffect(() => {
+    const media = window.matchMedia(DESKTOP)
+    const onChange = () => { if (media.matches) setMenuAt(null) }
+    media.addEventListener('change', onChange)
+    return () => media.removeEventListener('change', onChange)
+  }, [])
+
+  const sidebar = (layoutId: string, onNavigate: () => void, onClose?: () => void) => (
+    <Sidebar pathname={pathname} admin={admin} layoutId={layoutId} onNavigate={onNavigate} onClose={onClose}
       onSearch={() => { setMobileOpen(false); setSearchOpen(true) }}
       stores={stores} activeStore={active} switching={switching} onChooseStore={choose}
       user={{ name: userName, email: userEmail, avatarUrl }}
@@ -70,46 +85,45 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
           {sidebar('nav-active-desktop', () => {})}
         </aside>
 
-        {/* Bara de sus, pe telefon */}
-        <div className="fixed inset-x-0 top-0 z-40 flex h-14 items-center justify-between border-b border-line bg-white/80 px-4 backdrop-blur-xl lg:hidden">
-          <Link href="/dashboard" className="flex items-center">
+        {/* Bara de sus, pe telefon: meniul, logo-ul la mijloc, campania nouă */}
+        <div className="fixed inset-x-0 top-0 z-40 grid h-14 grid-cols-[1fr_auto_1fr] items-center border-b border-line bg-white/80 px-4 backdrop-blur-xl lg:hidden">
+          <button type="button" onClick={() => setMobileOpen(true)} aria-label={t('sidebar.open_menu')}
+            className="grid size-9 place-items-center justify-self-start rounded-full border border-line bg-white outline-none focus-visible:ring-[3px] focus-visible:ring-black/15">
+            <Menu className="size-4" />
+          </button>
+          <Link href="/dashboard" className="flex items-center rounded-lg outline-none focus-visible:ring-[3px] focus-visible:ring-black/15">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img src="/logo-black.png" alt="Hontrio" className="h-5 w-auto" />
           </Link>
-          <div className="flex items-center gap-2">
-            <Link href="/campaigns?new=1" className="grid size-9 place-items-center rounded-full bg-black text-white" aria-label={t('sidebar.new_campaign')}>
-              <Plus className="size-4" />
-            </Link>
-            <button onClick={() => setMobileOpen(true)} className="grid size-9 place-items-center rounded-full border border-line bg-white" aria-label={t('sidebar.open_menu')}>
-              <Menu className="size-4" />
-            </button>
-          </div>
+          <Link href="/campaigns?new=1" aria-label={t('sidebar.new_campaign')}
+            className="grid size-9 place-items-center justify-self-end rounded-full bg-black text-white outline-none focus-visible:ring-[3px] focus-visible:ring-black/15">
+            <Plus className="size-4" />
+          </Link>
         </div>
-        <AnimatePresence>
-          {mobileOpen && (
-            <>
-              <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={() => setMobileOpen(false)}
-                className="fixed inset-0 z-50 bg-black/30 backdrop-blur-sm lg:hidden" />
-              <motion.aside initial={{ x: '-100%' }} animate={{ x: 0 }} exit={{ x: '-100%' }} transition={{ type: 'spring', stiffness: 380, damping: 38 }}
-                className="fixed inset-y-0 left-0 z-50 w-[86%] max-w-[320px] bg-rail shadow-2xl lg:hidden">
-                <button onClick={() => setMobileOpen(false)} className="absolute right-3 top-4 z-10 grid size-9 place-items-center rounded-full hover:bg-neutral-100" aria-label={t('sidebar.close_menu')}>
-                  <X className="size-4" />
-                </button>
-                {sidebar('nav-active-mobile', () => setMobileOpen(false))}
-              </motion.aside>
-            </>
-          )}
-        </AnimatePresence>
 
-        <main className="min-w-0 flex-1 px-4 pb-16 pt-20 sm:px-6 lg:px-10 lg:pt-8">
+        {/* Meniul, pe telefon */}
+        <Drawer.Root open={mobileOpen} onOpenChange={setMobileOpen} direction="left">
+          <Drawer.Portal>
+            <Drawer.Overlay className="fixed inset-0 z-50 bg-neutral-950/30 lg:hidden" />
+            <Drawer.Content aria-describedby={undefined}
+              className="app fixed inset-y-0 left-0 z-50 w-[86%] max-w-[320px] bg-rail shadow-2xl outline-none lg:hidden">
+              <Drawer.Title className="sr-only">{t('sidebar.menu_title')}</Drawer.Title>
+              {sidebar('nav-active-mobile', () => setMobileOpen(false), () => setMobileOpen(false))}
+            </Drawer.Content>
+          </Drawer.Portal>
+        </Drawer.Root>
+
+        <main className="min-w-0 flex-1 px-4 pb-[calc(7rem+env(safe-area-inset-bottom))] pt-20 sm:px-6 lg:px-10 lg:pb-16 lg:pt-8">
           <div className="mx-auto w-full max-w-6xl">
             <TermsUpdateBanner />
             {children}
           </div>
         </main>
 
+        <BottomBar pathname={pathname} admin={admin} />
+
         <CommandMenu open={searchOpen} onOpenChange={setSearchOpen} admin={admin} stores={stores} activeStoreId={active?.id ?? null} onChooseStore={choose} />
-        <Toaster />
+        <Toaster aboveBottomBar />
       </div>
     </TooltipProvider>
   )
