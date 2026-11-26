@@ -35,14 +35,16 @@ const SHADES = ['#0a0a0a', '#404040', '#6b6b6b', '#8f8f8f', '#b3b3b3', '#d1d1d1'
 /** Cardul Bezeno: alb, colțuri mari, contur fin; umbra se adâncește la hover. */
 const box = 'rounded-[1.4rem] border border-line bg-white shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition-shadow hover:shadow-[0_24px_50px_-32px_rgba(0,0,0,0.35)]'
 
-export function StoreSection({ data, series, weekly, f, plan, proposals, journal, onChanged }: {
+export function StoreSection({ data, series, weekly, f, plan, periodLabel, proposals, journal, onChanged }: {
   data: OverviewData
   series: SeriesDay[]
-  /** Peste 90 de zile, seria e pe săptămâni. */
+  /** La o perioadă lungă, seria e pe săptămâni. */
   weekly: boolean
   f: Formats
   /** Planul campaniei (pentru produsele care pot intra); null = încă se încarcă. */
   plan: Plan | null
+  /** Perioada aleasă sus, cum o vede omul („Ultimele 30 de zile", „3–17 nov."). */
+  periodLabel: string
   /** Pilotul lucrează: în loc de produse, propunerile și jurnalul lui. */
   proposals: ActionItem[] | null
   journal: ActionItem[]
@@ -55,7 +57,7 @@ export function StoreSection({ data, series, weekly, f, plan, proposals, journal
         <SourcesCard data={data} f={f} />
       </div>
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-3 lg:gap-4">
-        <TopProducts className="lg:col-span-2" data={data} f={f} />
+        <TopProducts className="lg:col-span-2" data={data} f={f} periodLabel={periodLabel} />
         {proposals ? <PilotCard proposals={proposals} journal={journal} f={f} onChanged={onChanged} />
           : plan ? <CatalogCard plan={plan} /> : <div className={cn(box, 'min-h-[220px] animate-pulse bg-neutral-50')} />}
       </div>
@@ -200,13 +202,13 @@ function SourcesCard({ data, f }: { data: OverviewData; f: Formats }) {
 
 // ── Produsele de top ─────────────────────────────────────────────────────────
 
-function TopProducts({ data, f, className }: { data: OverviewData; f: Formats; className?: string }) {
+function TopProducts({ data, f, periodLabel, className }: { data: OverviewData; f: Formats; periodLabel: string; className?: string }) {
   const { t } = useT()
   const max = Math.max(1, ...data.top_products.map(p => p.revenue))
   return (
     <div className={cn(box, 'overflow-hidden', className)}>
       <div className="p-5 pb-3">
-        <CardTitle title={t('overview.top_title')} hint={t(`overview.period_${data.days}`)}
+        <CardTitle title={t('overview.top_title')} hint={periodLabel}
           action={<Link href="/products" className={cn(textActionStyles, 'text-[13px]')}>{t('overview.view_products')}<ArrowRight /></Link>} />
       </div>
       {data.top_products.length === 0 ? (

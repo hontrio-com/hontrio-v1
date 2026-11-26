@@ -1,0 +1,128 @@
+// =============================================
+// Perioada Dashboard-ului, în funcții pure (le folosesc și serverul, și pagina):
+// ce zile arată cifrele, în fusul magazinului (azi, ieri, ultimele 7, 30 sau 90
+// de zile, luna aceasta, luna trecută, ultimele 12 luni sau zilele alese în
+// calendar), cu ce zile se compară (tot atâtea, chiar dinainte) și pe ce zile
+// stau barele cardurilor: perioada, dar cel puțin 14 zile, ca o zi singură să
+// se vadă printre cele dinainte.
+// =============================================
+
+export const PRESETS = ['today', 'yesterday', '7', '30', 'month', 'last_month', '90', '365'] as const
+export type Preset = (typeof PRESETS)[number]
+export type PeriodChoice = { key: Preset } | { key: 'custom'; from: string; to: string }
+
+export const DEFAULT_PERIOD: Preset = '30'
+/** Cel mai lung interval care se poate alege în calendar: doi ani. */
+export const MAX_DAYS = 731
+/** Barele cardurilor acoperă cel puțin atâtea zile. */
+export const MIN_WINDOW = 14
+
+export type Period = {
+  key: Preset | 'custom'
+  from: string
+  to: string
+  days: number
+  /** Zilele cu care se compară: tot atâtea, chiar dinainte. */
+  prev_from: string
+  prev_to: string
+  /** De unde încep barele și graficele: `from`, sau mai devreme, la o perioadă mai scurtă de 14 zile. */
+  window_from: string
+  /** Ziua de azi a magazinului. */
+  today: string
+}
+
+const DAY_MS = 86_400_000
+
+export const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * DAY_MS).toISOString().slice(0, 10)
+/** Zilele dintre două date AAAA-LL-ZZ (b − a). */
+export const daysBetween = (a: string, b: string) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / DAY_MS)
+/** O zi reală AAAA-LL-ZZ (nu 2026-02-30). */
+export const isDay = (s: unknown): s is string =>
+  typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(`${s}T00:00:00Z`)) && addDays(s, 0) === s
+export const isPreset = (s: unknown): s is Preset => typeof s === 'string' && (PRESETS as readonly string[]).includes(s)
+
+/** Zilele unei perioade gata făcute, față de ziua de azi a magazinului. */
+export function presetRange(key: Preset, today: string): { from: string; to: string } {
+  if (key === 'today') return { from: today, to: today }
+  if (key === 'yesterday') {
+    const day = addDays(today, -1)
+    return { from: day, to: day }
+  }
+  const first = `${today.slice(0, 8)}01`
+  if (key === 'month') return { from: first, to: today }
+  if (key === 'last_month') {
+    const end = addDays(first, -1)
+    return { from: `${end.slice(0, 8)}01`, to: end }
+  }
+  return { from: addDays(today, -(Number(key) - 1)), to: today }
+}
+
+/**
+ * Perioada cerută (o cheie, sau zilele alese în calendar), adusă la zile sigure: zilele din calendar se pun în
+ * ordine și nu trec de azi. Ce nu se poate citi (o cheie necunoscută, zile greșite, mai mult de doi ani) devine
+ * perioada obișnuită, ultimele 30 de zile.
+ */
+export function resolvePeriod(key: string | null | undefined, today: string, from?: string | null, to?: string | null): Period {
+  let k: Period['key'] = isPreset(key) ? key : DEFAULT_PERIOD
+  let range = presetRange(k, today)
+  if (key === 'custom' && isDay(from) && isDay(to)) {
+    const start = from <= to ? from : to
+    const endAsked = from <= to ? to : from
+    const end = endAsked > today ? today : endAsked
+    if (start <= end && daysBetween(start, end) < MAX_DAYS) {
+      k = 'custom'
+      range = { from: start, to: end }
+    }
+  }
+  const days = daysBetween(range.from, range.to) + 1
+  return {
+    key: k,
+    ...range,
+    days,
+    prev_from: addDays(range.from, -days),
+    prev_to: addDays(range.from, -1),
+    window_from: days < MIN_WINDOW ? addDays(range.to, -(MIN_WINDOW - 1)) : range.from,
+    today,
+  }
+}
+
+/** Parametrii adresei pentru o alegere (`period=30`, sau `period=custom&from=…&to=…`). */
+export function periodQuery(choice: PeriodChoice): string {
+  return choice.key === 'custom' ? `period=custom&from=${choice.from}&to=${choice.to}` : `period=${choice.key}`
+}
+
+/** Toate zilele dintre `from` și `to`, inclusiv. */
+export function daysOf(from: string, to: string): string[] {
+  const n = daysBetween(from, to) + 1
+  return Array.from({ length: Math.max(0, n) }, (_, i) => addDays(from, i))
+}
+
+export type Bucket = { unit: 'day' | 'week' | 'month'; from: string; to: string; days: string[] }
+
+/**
+ * Zilele, strânse cât să încapă: câte una pe bară până la `maxDays` zile, apoi pe săptămâni (numărate de la capăt,
+ * ca ultima să se termine în ultima zi) până la `maxWeeks` săptămâni, apoi pe luni calendaristice.
+ */
+export function bucketsOf(from: string, to: string, maxDays: number, maxWeeks = Infinity): Bucket[] {
+  const all = daysOf(from, to)
+  if (all.length <= maxDays) return all.map(d => ({ unit: 'day', from: d, to: d, days: [d] }))
+  if (Math.ceil(all.length / 7) <= maxWeeks) {
+    const weeks: Bucket[] = []
+    for (let end = all.length; end > 0; end -= 7) {
+      const days = all.slice(Math.max(0, end - 7), end)
+      weeks.unshift({ unit: 'week', from: days[0], to: days[days.length - 1], days })
+    }
+    return weeks
+  }
+  const months: Bucket[] = []
+  for (const d of all) {
+    const last = months[months.length - 1]
+    if (last && last.from.slice(0, 7) === d.slice(0, 7)) {
+      last.days.push(d)
+      last.to = d
+    } else {
+      months.push({ unit: 'month', from: d, to: d, days: [d] })
+    }
+  }
+  return months
+}

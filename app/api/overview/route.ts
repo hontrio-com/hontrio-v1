@@ -6,32 +6,40 @@ import { logApiError } from '@/lib/logger'
 import { storeSetup } from '@/lib/commerce/setup'
 import { getActiveStore } from '@/lib/stores/active'
 import { STORE_PLAN_COLUMNS, type PlanStore } from '@/lib/campaigns/context'
+import { todayIn } from '@/lib/campaigns/groups'
 import { storeAdsAccount } from '@/lib/google/accounts'
+import { readAllSoft } from '@/lib/ads/read-all'
 import { getT } from '@/lib/i18n/server'
 import { storeDisplayName } from '@/lib/commerce/platforms'
+import { resolvePeriod, type Period } from '@/lib/dashboard/period'
 
 type StoreRow = PlanStore & {
   sync_status: string | null; last_error: string | null; products_count: number | null; orders_count: number | null
 }
 
 // =============================================
-// GET /api/overview?days=7|30|90|365
+// GET /api/overview?period=today|yesterday|7|30|month|last_month|90|365
+//     sau ?period=custom&from=AAAA-LL-ZZ&to=AAAA-LL-ZZ (vechiul ?days=7|30|90|365 merge mai departe)
 // Prezentarea generală: cât e de gata contul pentru campanii și ce vinde
-// magazinul pe site (comparat cu perioada dinainte), din modelul comun.
-// `store.last_error` e un mesaj salvat ca cheie de traducere (translateStored).
+// magazinul pe site în perioada aleasă, comparată cu tot atâtea zile chiar
+// dinainte, din modelul comun. Zilele sunt ale fusului magazinului
+// (lib/dashboard/period.ts). Pe zi vin și zilele dinaintea unei perioade
+// scurte, pentru barele cardurilor. `store.last_error` e un mesaj salvat ca
+// cheie de traducere (translateStored).
 // =============================================
 
 const ROUTE = '/api/overview'
-const PERIOADE = [7, 30, 90, 365]
 const TOP_PRODUSE = 5
+
+type AdsSum = { cost: number; value: number; conversions: number }
+const round2 = (n: number) => Math.round(n * 100) / 100
+const rounded = (s: AdsSum): AdsSum => ({ cost: round2(s.cost), value: round2(s.value), conversions: Math.round(s.conversions * 10) / 10 })
 
 export async function GET(request: Request) {
   const session = await getServerSession(authOptions)
   if (!session?.user) return NextResponse.json({ error: (await getT())('api.unauthorized') }, { status: 401 })
   const userId = session.user.id
-
-  const daysParam = Number(new URL(request.url).searchParams.get('days'))
-  const days = PERIOADE.includes(daysParam) ? daysParam : 30
+  const params = new URL(request.url).searchParams
 
   const supabase = createAdminClient()
   const [storeRes, googleRes] = await Promise.all([
@@ -48,47 +56,66 @@ export async function GET(request: Request) {
   const setup = store ? storeSetup(store) : null
   const supported = !!setup
 
+  let period: Period | null = null
   let overview: Record<string, unknown> | null = null
   let topProducts: unknown[] = []
-  // Cifrele din Google Ads ale perioadei (din cronul zilnic)
-  let googleAds: { cost: number; value: number; conversions: number; roas: number | null } | null = null
+  // Cifrele din Google Ads ale perioadei (din cronul zilnic și, cât rulează campaniile, din citirea din oră în oră)
+  let googleAds: (AdsSum & { roas: number | null }) | null = null
+  let adsPrevious: AdsSum | null = null
+  let adsDaily: (AdsSum & { date: string })[] = []
   const googleConnected = googleRes.data?.status === 'active'
   // Contul Google Ads e al magazinului (fiecare magazin își alege contul)
   const account = googleConnected && store ? await storeAdsAccount(supabase, userId, store.google_ads_customer_id) : null
 
   if (store && setup) {
-    const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString()
-    const [ovRes, salesRes] = await Promise.all([
-      supabase.rpc('commerce_overview', { p_store_id: store.id, p_days: days, p_tz: store.timezone || 'Europe/Bucharest' }),
-      // Doar primele după vânzări, ordonate de bază (un catalog mare are mai mult de o pagină de oferte vândute)
-      supabase.rpc('commerce_offer_sales', { p_store_id: store.id, p_since: since }).order('revenue', { ascending: false }).limit(TOP_PRODUSE),
-    ])
-    if (ovRes.error) logApiError(ROUTE, 500, 'Eroare la commerce_overview', { userId, error: ovRes.error.message })
-    if (salesRes.error) logApiError(ROUTE, 500, 'Eroare la commerce_offer_sales', { userId, error: salesRes.error.message })
-    overview = (ovRes.data as Record<string, unknown> | null) ?? null
+    const tz = store.timezone || 'Europe/Bucharest'
+    const p = resolvePeriod(params.get('period') ?? params.get('days'), todayIn(tz), params.get('from'), params.get('to'))
+    period = p
+    const readFrom = p.prev_from < p.window_from ? p.prev_from : p.window_from
+    const customerId = store.google_ads_customer_id
 
-    // Ce a cheltuit și ce a adus Google Ads în perioadă, după cifrele raportate de Google
-    const sinceDay = since.slice(0, 10)
-    const sums = { cost: 0, value: 0, conversions: 0 }
-    for (let from = 0; ; from += 1000) {
+    const [ovRes, adsRes] = await Promise.all([
+      supabase.rpc('commerce_overview_range', {
+        p_store_id: store.id, p_from: p.from, p_to: p.to, p_tz: tz, p_daily_from: p.window_from, p_top: TOP_PRODUSE,
+      }),
       // Ordinea întreagă (zi, campanie) ține paginile stabile: niciun rând numărat de două ori sau sărit
-      const { data: rows } = await supabase.from('ad_metrics_daily').select('cost, conversions, conversions_value')
-        .eq('store_id', store.id).gte('date', sinceDay).order('date').order('google_campaign_id').range(from, from + 999)
-      for (const r of rows ?? []) {
-        sums.cost += Number(r.cost) || 0; sums.value += Number(r.conversions_value) || 0; sums.conversions += Number(r.conversions) || 0
-      }
-      if (!rows || rows.length < 1000) break
-    }
-    if (sums.cost > 0 || sums.value > 0) {
-      googleAds = {
-        cost: Math.round(sums.cost * 100) / 100, value: Math.round(sums.value * 100) / 100, conversions: Math.round(sums.conversions * 10) / 10,
-        roas: sums.cost > 0 ? Math.round((sums.value / sums.cost) * 100) / 100 : null,
-      }
-    }
+      readAllSoft<{ date: string; cost: unknown; conversions: unknown; conversions_value: unknown }>((a, b) => {
+        let q = supabase.from('ad_metrics_daily').select('date, cost, conversions, conversions_value')
+          .eq('store_id', store.id).gte('date', readFrom).lte('date', p.to)
+        // Doar contul ales acum: un cont ales înainte își păstrează rândurile, dar nu se mai arată (ca în Rapoarte)
+        if (customerId) q = q.eq('customer_id', customerId)
+        return q.order('date').order('google_campaign_id').range(a, b)
+      }),
+    ])
+    if (ovRes.error) logApiError(ROUTE, 500, 'Eroare la commerce_overview_range', { userId, error: ovRes.error.message })
+    if (adsRes.error) logApiError(ROUTE, 500, 'Eroare la citirea cifrelor Google Ads', { userId, error: adsRes.error })
 
-    const top = ((salesRes.data ?? []) as { offer_id: string; units: number; revenue: number; orders: number }[])
-      .sort((a, b) => Number(b.revenue) - Number(a.revenue))
-      .slice(0, TOP_PRODUSE)
+    // Ce a cheltuit și ce a adus Google Ads: în perioadă, în cea dinainte și pe fiecare zi a barelor
+    const cur: AdsSum = { cost: 0, value: 0, conversions: 0 }
+    const prev: AdsSum = { cost: 0, value: 0, conversions: 0 }
+    const byDay = new Map<string, AdsSum>()
+    const add = (into: AdsSum, x: AdsSum) => { into.cost += x.cost; into.value += x.value; into.conversions += x.conversions }
+    for (const r of adsRes.data) {
+      const date = String(r.date).slice(0, 10)
+      const x = { cost: Number(r.cost) || 0, value: Number(r.conversions_value) || 0, conversions: Number(r.conversions) || 0 }
+      if (date >= p.from && date <= p.to) add(cur, x)
+      else if (date >= p.prev_from && date <= p.prev_to) add(prev, x)
+      if (date >= p.window_from) {
+        const d = byDay.get(date) ?? { cost: 0, value: 0, conversions: 0 }
+        add(d, x)
+        byDay.set(date, d)
+      }
+    }
+    if (cur.cost > 0 || cur.value > 0) {
+      googleAds = { ...rounded(cur), roas: cur.cost > 0 ? Math.round((cur.value / cur.cost) * 100) / 100 : null }
+    }
+    adsPrevious = rounded(prev)
+    adsDaily = [...byDay.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([date, s]) => ({ date, ...rounded(s) }))
+
+    const ov = ovRes.data as { current: unknown; previous: unknown; daily: unknown; sources: unknown; top?: unknown } | null
+    if (ov) overview = { current: ov.current, previous: ov.previous, daily: ov.daily, sources: ov.sources }
+
+    const top = (Array.isArray(ov?.top) ? ov.top : []) as { offer_id: string; units: number; revenue: number }[]
     if (top.length) {
       const { data: offers } = await supabase.from('commerce_offers')
         .select('offer_id, title, product_name, variant_title, image_url, price')
@@ -127,7 +154,8 @@ export async function GET(request: Request) {
   ]
 
   return NextResponse.json({
-    days,
+    days: period?.days ?? 30,
+    period,
     store: store ? {
       id: store.id,
       platform: store.platform,
@@ -151,6 +179,8 @@ export async function GET(request: Request) {
     },
     checklist,
     ads: googleAds,
+    ads_previous: adsPrevious,
+    ads_daily: adsDaily,
     overview,
     top_products: topProducts,
   })

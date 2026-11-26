@@ -9,7 +9,10 @@ import { motion, useInView, useMotionValue, useReducedMotion, useSpring } from '
 // țin cont de „reduce motion" din sistem.
 // =============================================
 
-/** Un număr care urcă (sau coboară) lin până la valoarea lui. */
+/**
+ * Un număr care urcă (sau coboară) lin până la valoarea lui. Pe drum trece prin numere întregi (1, 2, 3), nu prin
+ * zecimale (1,1, 1,2); valoarea exactă, cu zecimalele ei, apare la capăt.
+ */
 export function NumberTicker({ value, format, className }: { value: number; format: (n: number) => string; className?: string }) {
   const ref = useRef<HTMLSpanElement>(null)
   const reduce = useReducedMotion()
@@ -21,10 +24,11 @@ export function NumberTicker({ value, format, className }: { value: number; form
     if (inView) motionValue.set(value)
   }, [motionValue, inView, value])
 
-  // Formatul vine de obicei ca funcție nouă la fiecare randare: abonarea se reface, ieftin
+  // Formatul vine de obicei ca funcție nouă la fiecare randare: abonarea se reface, ieftin. Arcul se oprește
+  // exact pe valoare, deci ultimul pas o arată întreagă
   useEffect(() => spring.on('change', v => {
-    if (ref.current) ref.current.textContent = format(v)
-  }), [spring, format])
+    if (ref.current) ref.current.textContent = format(v === value ? v : Math.round(v))
+  }), [spring, format, value])
 
   return <span ref={ref} className={className}>{format(reduce ? value : 0)}</span>
 }

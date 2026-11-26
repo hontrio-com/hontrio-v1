@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import Link from 'next/link'
 import { useSession } from 'next-auth/react'
 import { motion } from 'framer-motion'
@@ -8,69 +8,42 @@ import { AlertCircle, Banknote, Megaphone, Receipt, ShoppingBag, ShoppingCart, S
 import { useT } from '@/lib/i18n/context'
 import { translateStored } from '@/lib/i18n/stored'
 import { Button } from '@/components/app/button'
-import { Segmented } from '@/components/app/tabs'
 import { Callout, EmptyState, Skeleton } from '@/components/app/feedback'
 import { Surface } from '@/components/app/surface'
-import { useNow, useTimeAgo } from '@/components/app/time'
+import { useTimeAgo } from '@/components/app/time'
 import { useFormats } from '@/components/app/formats'
 import { ConfettiBurst } from '@/components/app/fx/feedback'
-import { StatCards, type Stat } from '@/components/dashboard/stat-cards'
+import { StatCards, type Bar, type Stat } from '@/components/dashboard/stat-cards'
 import { LaunchWizard } from '@/components/dashboard/launch-wizard'
 import { CampaignSurface } from '@/components/dashboard/campaign-surface'
 import { StoreSection, type SeriesDay } from '@/components/dashboard/store-section'
+import { PeriodPicker, usePeriodText } from '@/components/dashboard/period-picker'
 import { setupOf, type StepId } from '@/components/dashboard/setup'
-import { PERIODS, type OverviewData, type Period } from '@/components/dashboard/types'
+import type { OverviewData } from '@/components/dashboard/types'
 import { isRunning } from '@/components/campaigns/live-campaigns'
 import type { CampaignsData } from '@/components/campaigns/types'
 import type { Plan } from '@/lib/campaigns/plan'
+import { DEFAULT_PERIOD, bucketsOf, periodQuery, type Bucket, type PeriodChoice } from '@/lib/dashboard/period'
 
 // =============================================
-// Dashboard-ul, în designul Bezeno: salutul (cu data și o pastilă de stare),
-// patru cifre (primul card negru), suprafața mare cu ce ai de făcut (până la
-// prima campanie, asistentul de lansare; după, ce aduc reclamele) și, sub ea,
-// „Magazinul tău", pe perioada aleasă.
+// Dashboard-ul, în designul Bezeno: salutul (cu data, o pastilă de stare și
+// perioada), patru cifre (primul card negru), suprafața mare cu ce ai de
+// făcut (până la prima campanie, asistentul de lansare; după, ce aduc
+// reclamele) și, sub ea, „Magazinul tău". Toate arată perioada aleasă sus
+// (implicit ultimele 30 de zile), comparată cu tot atâtea zile dinainte.
 // =============================================
 
 const subscribe = () => () => {}
 const EASE = [0.22, 1, 0.36, 1] as const
-
-/** Ziua de azi în fusul magazinului, ca `AAAA-LL-ZZ`. */
-function todayIn(tz: string, now: number): string {
-  try {
-    return new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(now))
-  } catch {
-    return new Date(now).toISOString().slice(0, 10)
-  }
-}
-
-/** Seria pe zile, cu zilele fără vânzări pe 0; peste 90 de zile, pe săptămâni. */
-function buildSeries(daily: SeriesDay[], days: number, today: string): SeriesDay[] {
-  const byDay = new Map(daily.map(d => [d.day, d]))
-  const [y, m, d] = today.split('-').map(Number)
-  const out: SeriesDay[] = []
-  for (let i = days - 1; i >= 0; i--) {
-    const key = new Date(Date.UTC(y, m - 1, d - i)).toISOString().slice(0, 10)
-    const v = byDay.get(key)
-    out.push({ day: key, revenue: v ? Number(v.revenue) : 0, orders: v ? Number(v.orders) : 0 })
-  }
-  if (days <= 90) return out
-  const weeks: SeriesDay[] = []
-  for (let i = out.length; i > 0; i -= 7) {
-    const chunk = out.slice(Math.max(0, i - 7), i)
-    weeks.unshift({ day: chunk[0].day, revenue: chunk.reduce((s, x) => s + x.revenue, 0), orders: chunk.reduce((s, x) => s + x.orders, 0) })
-  }
-  return weeks
-}
 
 /** Schimbarea relativă (0,12 = +12%); fără perioadă de comparat, nimic. */
 function change(cur: number, prev: number): number | null {
   return prev === 0 ? null : (cur - prev) / prev
 }
 
-/** Ultimele 7 zile față de cele 7 dinainte. */
-function weekChange(values: number[]): number | null {
-  const sum = (a: number[]) => a.reduce((s, v) => s + v, 0)
-  return change(sum(values.slice(-7)), sum(values.slice(-14, -7)))
+/** Suma unei valori pe zilele unei bare. */
+function sumDays(days: string[], get: (day: string) => number): number {
+  return days.reduce((s, d) => s + get(d), 0)
 }
 
 /** Locul celor patru cifre cât se încarcă (primul card e negru). */
@@ -86,10 +59,13 @@ function CardsSkeleton() {
 export default function DashboardPage() {
   const { data: session } = useSession()
   const { t, intlLocale } = useT()
-  const now = useNow()
   const ago = useTimeAgo()
-  const [days, setDays] = useState<Period>(30)
+  const text = usePeriodText()
+  const [choice, setChoice] = useState<PeriodChoice>({ key: DEFAULT_PERIOD })
+  const query = periodQuery(choice)
   const [data, setData] = useState<OverviewData | null>(null)
+  // Perioada cifrelor de pe ecran: cât timp nu e cea aleasă, cele noi se încarcă
+  const [shown, setShown] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [failed, setFailed] = useState(false)
   // Planul campaniei: pașii până la lansare, campaniile, propunerile și jurnalul pilotului
@@ -101,13 +77,19 @@ export default function DashboardPage() {
   const hour = useSyncExternalStore(subscribe, () => new Date().getHours(), () => 12)
   const today = useSyncExternalStore(subscribe, () => new Date().toLocaleDateString(intlLocale, { weekday: 'long', day: 'numeric', month: 'long' }), () => '')
 
-  // Starea se schimbă doar în callback-urile răspunsului, nu în efectele care pornesc încărcarea
-  const load = useCallback((period: Period) =>
-    fetch(`/api/overview?days=${period}`)
+  // Starea se schimbă doar în callback-urile răspunsului, nu în efectele care pornesc încărcarea. O cerere
+  // rămasă de la o perioadă aleasă înainte se oprește: cifrele de pe ecran sunt mereu ale ultimei alegeri
+  const load = useCallback((q: string, signal?: AbortSignal) =>
+    fetch(`/api/overview?${q}`, { signal })
       .then(r => { if (!r.ok) throw new Error(); return r.json() as Promise<OverviewData> })
-      .then(body => { setData(body); setFailed(false) })
-      .catch(() => setFailed(true))
-      .finally(() => setLoading(false)), [])
+      .then(body => {
+        if (signal?.aborted) return
+        setData(body)
+        setShown(q)
+        setFailed(false)
+      })
+      .catch(() => { if (!signal?.aborted) setFailed(true) })
+      .finally(() => { if (!signal?.aborted) setLoading(false) }), [])
 
   const loadPlan = useCallback((): Promise<Plan | null> =>
     // Doar cifrele planului: lista ofertelor nu se arată aici (la un catalog mare ar fi zeci de MB)
@@ -117,23 +99,26 @@ export default function DashboardPage() {
       .catch(() => null)
       .finally(() => setPlanLoading(false)), [])
 
-  useEffect(() => { load(days) }, [days, load])
+  useEffect(() => {
+    const ctrl = new AbortController()
+    load(query, ctrl.signal)
+    return () => ctrl.abort()
+  }, [query, load])
   useEffect(() => { loadPlan() }, [loadPlan])
 
   const f = useFormats(data?.store?.currency || 'RON')
-  const tz = data?.store?.timezone || 'Europe/Bucharest'
-  const series = useMemo(
-    () => (data?.overview && now ? buildSeries(data.overview.daily, data.days, todayIn(tz, now)) : []),
-    [data, tz, now],
-  )
+  const busy = !!data && shown !== query && !failed
+  // Tranziția globală din globals.css nu atinge opacitatea: o spunem aici
+  const dim = { opacity: busy ? 0.55 : 1, transition: 'opacity 200ms ease' } // i18n-ignore: stil, nu text
 
   const plan = campaigns?.plan ?? null
   const piloting = (campaigns?.campaigns ?? []).some(isRunning)
   const setup = plan && !piloting ? setupOf(plan) : null
   const proposals = campaigns?.proposals ?? []
-  const period = t(`overview.period_${days}`)
+  const p = data?.period ?? null
+  const periodLabel = p ? text.label(choice, p.today) : ''
   const reloadAll = async () => {
-    const [next] = await Promise.all([loadPlan(), load(days)])
+    const [next] = await Promise.all([loadPlan(), load(query)])
     return next
   }
 
@@ -155,18 +140,21 @@ export default function DashboardPage() {
         </div>
         <h1 className="mt-1 text-3xl font-bold tracking-[-0.04em] text-neutral-950 sm:text-4xl">{part}{first ? `, ${first}` : ''}.</h1>
       </div>
-      {status && (() => {
-        const pill = (
-          <span className="flex items-center gap-2 rounded-full border border-line bg-white px-3 py-1.5 text-sm text-neutral-800">
-            <span className="relative flex size-2">
-              <span className="absolute inline-flex size-full animate-ping rounded-full bg-black/50 motion-reduce:animate-none" />
-              <span className="relative inline-flex size-2 rounded-full bg-black" />
+      <div className="flex flex-wrap items-center gap-2">
+        {status && (() => {
+          const pill = (
+            <span className="flex h-9 items-center gap-2 rounded-full border border-line bg-white px-3 text-sm text-neutral-800">
+              <span className="relative flex size-2">
+                <span className="absolute inline-flex size-full animate-ping rounded-full bg-black/50 motion-reduce:animate-none" />
+                <span className="relative inline-flex size-2 rounded-full bg-black" />
+              </span>
+              {status.text}
             </span>
-            {status.text}
-          </span>
-        )
-        return status.href ? <Link href={status.href} className="transition hover:opacity-80">{pill}</Link> : pill
-      })()}
+          )
+          return status.href ? <Link href={status.href} className="transition hover:opacity-80">{pill}</Link> : pill
+        })()}
+        {p && store?.supported && <PeriodPicker value={choice} onChange={setChoice} today={p.today} busy={busy} />}
+      </div>
     </motion.div>
   )
 
@@ -186,13 +174,13 @@ export default function DashboardPage() {
         {greeting}
         <Surface>
           <EmptyState icon={<AlertCircle />} title={t('overview.load_error')} description={t('campaigns.load_error_hint')}
-            action={<Button variant="primary" onClick={() => load(days)}>{t('catalog.retry')}</Button>} />
+            action={<Button variant="primary" onClick={() => load(query)}>{t('catalog.retry')}</Button>} />
         </Surface>
       </div>
     )
   }
 
-  if (!data?.store || !data.store.supported) {
+  if (!data?.store || !data.store.supported || !p) {
     return (
       <div>
         {greeting}
@@ -206,47 +194,69 @@ export default function DashboardPage() {
     )
   }
 
-  // ── Cele patru cifre ───────────────────────────────────────────────────────
-  const axis: [string, string] = [t('home.axis_from'), t('home.axis_today')]
-  const trend = (d: number | null) => (d === null ? undefined : { text: `${d > 0 ? '+' : d < 0 ? '−' : ''}${Math.abs(Math.round(d * 100))}%`, up: d > 0.005 ? true : d < -0.005 ? false : null })
+  // ── Zilele perioadei, pe bare și în grafice ────────────────────────────────
+  const daily = new Map((data.overview?.daily ?? []).map(d => [d.day, d]))
+  const adsDay = new Map(data.ads_daily.map(d => [d.date, d]))
+  const rev = (b: Bucket) => sumDays(b.days, d => Number(daily.get(d)?.revenue ?? 0))
+  const ord = (b: Bucket) => sumDays(b.days, d => Number(daily.get(d)?.orders ?? 0))
+
+  // Google nu vede toate vânzările (în UE, conversia pleacă doar cu acordul vizitatorului pentru cookie-uri).
+  // Când magazinul are mai multe comenzi venite din Google Ads în perioadă, cifrele le iau pe ele, ca pilotul
+  // (lib/ads/store-sales.ts), pe toate zilele perioadei, iar fraza de sub cifră spune de unde vin
   const ads = data.ads
+  const adsPrev = data.ads_previous
   const cur = data.overview?.current
   const prev = data.overview?.previous
+  const salesFromStore = (cur?.google_ads_revenue ?? 0) > (ads?.value ?? 0)
+  const ordersFromStore = (cur?.google_ads_orders ?? 0) > (ads?.conversions ?? 0)
+  const adSales = (b: Bucket) => sumDays(b.days, d => (salesFromStore ? Number(daily.get(d)?.google_ads_revenue ?? 0) : adsDay.get(d)?.value ?? 0))
+  const adCost = (b: Bucket) => sumDays(b.days, d => adsDay.get(d)?.cost ?? 0)
+  const adOrders = (b: Bucket) => sumDays(b.days, d => (ordersFromStore ? Number(daily.get(d)?.google_ads_orders ?? 0) : adsDay.get(d)?.conversions ?? 0))
+
+  // Barele: pe zile până la o lună, apoi pe săptămâni, apoi pe luni; o perioadă scurtă se vede între zilele dinainte
+  const bars = bucketsOf(p.window_from, p.to, 31, 18)
+  const barsOf = (get: (b: Bucket) => number): Bar[] => bars.map(b => ({ value: get(b), label: text.bucket(b, p.today), before: b.to < p.from }))
+  const lastBar = bars[bars.length - 1]
+  const axis: [string, string] = [text.start(bars[0], p.today), lastBar.to === p.today ? t('home.axis_today') : text.start(lastBar, p.today)]
+  // Graficele: pe zile până la trei luni, apoi pe săptămâni
+  const chart = bucketsOf(p.window_from, p.to, 92)
+  const storeSeries: SeriesDay[] = chart.map(b => ({ day: b.from, revenue: rev(b), orders: ord(b) }))
+  const adsPoints = chart.map(b => ({ date: b.from, value: adSales(b), cost: adCost(b) }))
+
+  // ── Cele patru cifre ───────────────────────────────────────────────────────
+  const trend = (d: number | null) => (d === null ? undefined : { text: `${d > 0 ? '+' : d < 0 ? '−' : ''}${Math.abs(Math.round(d * 100))}%`, up: d > 0.005 ? true : d < -0.005 ? false : null })
   let stats: Stat[]
   if (piloting) {
-    const s14 = (campaigns?.series ?? []).slice(-14)
-    const roasOf = (p: { value: number; cost: number }) => (p.cost > 0 ? p.value / p.cost : 0)
-    // Google nu vede toate vânzările (în UE, conversia pleacă doar cu acordul vizitatorului pentru cookie-uri).
-    // Când magazinul are mai multe comenzi venite din Google Ads, cifrele le iau pe ele, ca pilotul
-    // (lib/ads/store-sales.ts), iar fraza de sub cifră spune de unde vin
     const cost = ads?.cost ?? 0
     const storeOrders = cur?.google_ads_orders ?? 0
     const sales = Math.max(ads?.value ?? 0, cur?.google_ads_revenue ?? 0)
     const conversions = Math.max(ads?.conversions ?? 0, storeOrders)
-    const unseen = conversions > (ads?.conversions ?? 0) || sales > (ads?.value ?? 0)
-    const fromStore = unseen ? t('home.stat_store_unseen', { count: storeOrders }) : period
+    const prevCost = adsPrev?.cost ?? 0
+    const prevSales = Math.max(adsPrev?.value ?? 0, prev?.google_ads_revenue ?? 0)
+    const prevConversions = Math.max(adsPrev?.conversions ?? 0, prev?.google_ads_orders ?? 0)
+    const fromStore = salesFromStore || ordersFromStore ? t('home.stat_store_unseen', { count: storeOrders }) : periodLabel
     stats = [
       { key: 'sales', icon: ShoppingBag, label: t('home.stat_sales'), value: sales, format: n => f.money.format(Math.round(n)), hint: fromStore,
-        series: s14.map(p => p.value), axis, trend: trend(weekChange(s14.map(p => p.value))) },
-      { key: 'spend', icon: Wallet, label: t('overview.ads_spend'), value: cost, format: n => f.money.format(Math.round(n)), hint: period,
-        series: s14.map(p => p.cost), axis, trend: trend(weekChange(s14.map(p => p.cost))) },
-      { key: 'roas', icon: Target, label: 'ROAS', value: cost > 0 ? Math.round((sales / cost) * 100) / 100 : 0, format: n => f.num.format(n), hint: period,
-        series: s14.map(roasOf), axis, trend: trend(weekChange(s14.map(roasOf))) },
+        series: barsOf(adSales), axis, trend: trend(change(sales, prevSales)) },
+      { key: 'spend', icon: Wallet, label: t('overview.ads_spend'), value: cost, format: n => f.money.format(Math.round(n)), hint: periodLabel,
+        series: barsOf(adCost), axis, trend: trend(change(cost, prevCost)) },
+      { key: 'roas', icon: Target, label: 'ROAS', value: cost > 0 ? Math.round((sales / cost) * 100) / 100 : 0, format: n => f.num.format(n), hint: periodLabel,
+        series: barsOf(b => { const c = adCost(b); return c > 0 ? adSales(b) / c : 0 }), axis,
+        trend: trend(cost > 0 && prevCost > 0 ? change(sales / cost, prevSales / prevCost) : null) },
       { key: 'conversions', icon: ShoppingCart, label: t('campaigns.kpi_conversions'), value: conversions, format: n => f.num.format(Math.round(n * 10) / 10), hint: fromStore,
-        series: s14.map(p => p.conversions), axis, trend: trend(weekChange(s14.map(p => p.conversions))) },
+        series: barsOf(adOrders), axis, trend: trend(change(conversions, prevConversions)) },
     ]
   } else {
-    const last = series.slice(-14)
     const aov = cur && cur.orders ? cur.revenue / cur.orders : 0
     const prevAov = prev && prev.orders ? prev.revenue / prev.orders : 0
     const share = cur && cur.revenue ? Math.round((cur.google_ads_revenue / cur.revenue) * 100) : 0
     stats = [
-      { key: 'revenue', icon: Banknote, label: t('overview.kpi_revenue'), value: cur?.revenue ?? 0, format: n => f.money.format(Math.round(n)), hint: period,
-        series: last.map(s => s.revenue), axis, trend: trend(change(cur?.revenue ?? 0, prev?.revenue ?? 0)) },
-      { key: 'orders', icon: ShoppingCart, label: t('overview.kpi_orders'), value: cur?.orders ?? 0, format: n => f.int.format(Math.round(n)), hint: period,
-        series: last.map(s => s.orders), axis, trend: trend(change(cur?.orders ?? 0, prev?.orders ?? 0)) },
-      { key: 'aov', icon: Receipt, label: t('home.chart_aov_short'), value: aov, format: n => f.money.format(Math.round(n)), hint: period,
-        series: last.map(s => (s.orders ? s.revenue / s.orders : 0)), axis, trend: trend(change(aov, prevAov)) },
+      { key: 'revenue', icon: Banknote, label: t('overview.kpi_revenue'), value: cur?.revenue ?? 0, format: n => f.money.format(Math.round(n)), hint: periodLabel,
+        series: barsOf(rev), axis, trend: trend(change(cur?.revenue ?? 0, prev?.revenue ?? 0)) },
+      { key: 'orders', icon: ShoppingCart, label: t('overview.kpi_orders'), value: cur?.orders ?? 0, format: n => f.int.format(Math.round(n)), hint: periodLabel,
+        series: barsOf(ord), axis, trend: trend(change(cur?.orders ?? 0, prev?.orders ?? 0)) },
+      { key: 'aov', icon: Receipt, label: t('home.chart_aov_short'), value: aov, format: n => f.money.format(Math.round(n)), hint: periodLabel,
+        series: barsOf(b => { const n = ord(b); return n ? rev(b) / n : 0 }), axis, trend: trend(change(aov, prevAov)) },
       { key: 'google', icon: Megaphone, label: t('overview.kpi_google_ads'), value: cur?.google_ads_revenue ?? 0, format: n => f.money.format(Math.round(n)),
         hint: t('common.orders_count', { count: cur?.google_ads_orders ?? 0 }), trend: trend(change(cur?.google_ads_revenue ?? 0, prev?.google_ads_revenue ?? 0)),
         footer: (
@@ -272,6 +282,13 @@ export default function DashboardPage() {
         </Callout>
       )}
 
+      {/* Cifrele perioadei alese nu s-au putut încărca: pe ecran au rămas cele de dinainte */}
+      {failed && (
+        <Callout tone="warning" className="mb-6" action={<Button size="sm" onClick={() => load(query)}>{t('catalog.retry')}</Button>}>
+          {t('overview.period_load_error')}
+        </Callout>
+      )}
+
       {launched && (
         <>
           <ConfettiBurst key={launched.key} />
@@ -280,8 +297,11 @@ export default function DashboardPage() {
       )}
 
       {/* Ce cifre se arată depinde de plan (rulează reclame sau nu). Prezentarea vine de obicei mai repede decât
-          planul, iar fără așteptare cardurile arătau întâi venitul de pe site, apoi pe cel din reclame */}
-      {planLoading ? <CardsSkeleton /> : <StatCards stats={stats} />}
+          planul, iar fără așteptare cardurile arătau întâi venitul de pe site, apoi pe cel din reclame. Cât se
+          încarcă o perioadă nouă, cifrele vechi se estompează */}
+      <div aria-busy={busy} style={dim}>
+        {planLoading ? <CardsSkeleton /> : <StatCards stats={stats} />}
+      </div>
 
       {/* Ce ai de făcut: lansarea sau ce aduc reclamele */}
       <div className="mt-6">
@@ -291,29 +311,23 @@ export default function DashboardPage() {
           <LaunchWizard plan={plan} audit={campaigns?.audit ?? null} f={f}
             store={{ name: data.store.store_name, offers: data.store.offers_count, orders: data.store.orders_count }}
             picked={picked} onPick={setPicked} onChanged={reloadAll}
-            onLaunched={text => {
+            onLaunched={message => {
               setPicked(null)
-              setLaunched({ text, key: Date.now() })
+              setLaunched({ text: message, key: Date.now() })
               window.scrollTo({ top: 0, behavior: 'smooth' })
               reloadAll()
             }} />
         ) : piloting ? (
-          <CampaignSurface plan={plan} series={campaigns?.series ?? []} days={days} f={f} />
+          <div style={dim}><CampaignSurface plan={plan} points={adsPoints} f={f} /></div>
         ) : null}
       </div>
 
       {/* Magazinul tău (Bezeno · „Your projects") */}
-      <section className="mt-12">
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <h2 className="text-xl font-semibold tracking-tight text-neutral-950">{t('home.store_title')}</h2>
-            <p className="mt-0.5 text-sm text-neutral-500">{t('home.store_hint', { period: period.toLowerCase() })}</p>
-          </div>
-          <Segmented id="overview-period" value={String(days)} onChange={v => setDays(Number(v) as Period)}
-            items={PERIODS.map(p => ({ value: String(p), label: t(`overview.period_short_${p}`) }))} />
-        </div>
+      <section className="mt-12" style={dim}>
+        <h2 className="text-xl font-semibold tracking-tight text-neutral-950">{t('home.store_title')}</h2>
+        <p className="mt-0.5 text-sm text-neutral-500">{t('home.store_hint')}</p>
         <div className="mt-6">
-          <StoreSection data={data} series={series} weekly={data.days > 90} f={f} plan={plan}
+          <StoreSection data={data} series={storeSeries} weekly={chart[0]?.unit === 'week'} f={f} plan={plan} periodLabel={periodLabel}
             proposals={piloting ? proposals : null} journal={campaigns?.journal ?? []} onChanged={reloadAll} />
         </div>
       </section>

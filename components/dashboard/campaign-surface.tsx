@@ -8,24 +8,26 @@ import { useT } from '@/lib/i18n/context'
 import { Surface } from '@/components/app/surface'
 import { StatusMark } from '@/components/app/fx/feedback'
 import { day, type Formats } from '@/components/app/formats'
-import type { SeriesPoint } from '@/components/campaigns/types'
 import type { Plan } from '@/lib/campaigns/plan'
 
 // =============================================
 // După lansare, suprafața mare a Dashboard-ului (ca „Create new clips" la
-// Bezeno): ce aduc reclamele zi de zi (vânzările, linia neagră, și cheltuiala,
-// punctată), cu bugetul și modul pilotului în pastile, și drumul spre
-// campanii. Până vin primele cifre, spune că Google verifică reclamele.
+// Bezeno): ce aduc reclamele în perioada aleasă, zi de zi (pe săptămâni la o
+// perioadă lungă): vânzările, linia neagră, și cheltuiala, punctată; cu
+// bugetul și modul pilotului în pastile, și drumul spre campanii. Până vin
+// primele cifre, spune că Google verifică reclamele.
 // =============================================
 
 const bigButton = 'group flex h-12 shrink-0 items-center justify-center gap-2 rounded-2xl bg-black px-6 text-[15px] font-semibold text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_12px_28px_-12px_rgba(0,0,0,0.6)] transition hover:bg-neutral-800'
 const chip = 'rounded-full border border-line bg-white px-2.5 py-0.5 text-xs text-neutral-500'
 
-export function CampaignSurface({ plan, series, days, f }: { plan: Plan | null; series: SeriesPoint[]; days: number; f: Formats }) {
+/** Un punct al graficului: ziua (sau prima zi a săptămânii), vânzările din reclame și cheltuiala. */
+export type AdsPoint = { date: string; value: number; cost: number }
+
+export function CampaignSurface({ plan, points: days, f }: { plan: Plan | null; points: AdsPoint[]; f: Formats }) {
   const { t } = useT()
   const id = useId().replace(/:/g, '')
-  const shown = series.slice(-Math.min(days, series.length))
-  const points = shown.map(d => ({ label: f.shortDate.format(day(d.date)), value: d.value, cost: d.cost }))
+  const points = days.map(d => ({ label: f.shortDate.format(day(d.date)), value: d.value, cost: d.cost }))
   const empty = points.every(p => p.value === 0 && p.cost === 0)
 
   return (

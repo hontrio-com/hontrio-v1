@@ -9,11 +9,16 @@ import { NumberTicker } from '@/components/app/motion'
 // =============================================
 // Rândul de cifre de pe Dashboard, ca la Bezeno: patru carduri, primul negru;
 // fiecare cu iconița, eticheta, o pastilă cu tendința, cifra mare, o frază și
-// barele pe ultimele 14 zile (cea de azi e evidențiată; zilele fără nimic sunt
-// puncte, ca, cardul să nu pară gol). Lumina urmărește cursorul pe card.
+// barele perioadei alese, pe zile (pe săptămâni sau luni la o perioadă lungă).
+// Ultima bară e evidențiată; la o perioadă scurtă, zilele dinaintea ei sunt mai
+// estompate; zilele fără nimic sunt puncte, ca, cardul să nu pară gol. Lumina
+// urmărește cursorul pe card.
 // =============================================
 
 const EASE = [0.22, 1, 0.36, 1] as const
+
+/** O bară: valoarea, ziua (sau săptămâna, luna) și dacă e dinaintea perioadei. */
+export type Bar = { value: number; label: string; before?: boolean }
 
 export type Stat = {
   key: string
@@ -22,39 +27,47 @@ export type Stat = {
   value: number
   format: (n: number) => string
   hint: ReactNode
-  /** Valorile pe zile, de la cea mai veche la azi; fără ele, `footer`. */
-  series?: number[]
-  /** Etichetele de sub bare (ex. „acum 14 zile" / „azi"). */
+  /** Barele, de la cea mai veche la ultima; fără ele, `footer`. */
+  series?: Bar[]
+  /** Etichetele de sub bare (ex. „27 oct." / „azi"). */
   axis?: [string, string]
-  /** Textul din pastilă (ex. „+12% față de înainte"); `up` o face neagră. */
+  /** Textul din pastilă (ex. „+12%" față de perioada dinainte); `up` o face neagră. */
   trend?: { text: string; up: boolean | null }
   /** În locul barelor (ex. o bară de proporție). */
   footer?: ReactNode
 }
 
-/** Barele pe 14 zile: înălțimea după valoare, valoarea apare la trecerea cursorului. */
-function Bars({ data, dark, delay, format }: { data: number[]; dark: boolean; delay: number; format: (n: number) => string }) {
+/** Barele: înălțimea după valoare; ziua și valoarea apar la trecerea cursorului. */
+function Bars({ data, dark, delay, format }: { data: Bar[]; dark: boolean; delay: number; format: (n: number) => string }) {
   const reduce = useReducedMotion()
-  const max = Math.max(1, ...data.map(v => Math.max(0, v)))
+  const max = Math.max(1, ...data.map(b => Math.max(0, b.value)))
+  // Toate barele cresc în cel mult o jumătate de secundă, oricâte ar fi
+  const step = Math.min(0.03, 0.45 / Math.max(1, data.length))
   return (
-    <div className="flex h-14 items-end gap-[3px]">
-      {data.map((v, i) => {
+    <div className={cn('flex h-14 items-end', data.length > 20 ? 'gap-[2px]' : 'gap-[3px]')}>
+      {data.map((b, i) => {
+        const v = b.value
         const h = v > 0 ? Math.max(14, (v / max) * 100) : 0
         const hot = i === data.length - 1
+        const tone = dark
+          ? (hot ? 'bg-white' : b.before ? 'bg-white/15' : 'bg-white/35')
+          : (hot ? 'bg-black' : b.before ? 'bg-neutral-200' : 'bg-neutral-300')
+        // Eticheta stă deasupra barei, dar nu iese din card la margini
+        const place = i < data.length / 4 ? 'left-0' : i >= (data.length * 3) / 4 ? 'right-0' : 'left-1/2 -translate-x-1/2'
         return (
-          <div key={i} className="group/bar relative flex h-full flex-1 items-end">
+          <div key={i} className="group/bar relative flex h-full min-w-0 flex-1 items-end">
             {v > 0 ? (
               <motion.div initial={reduce ? false : { height: 0 }} animate={{ height: `${h}%` }}
-                transition={{ delay: delay + i * 0.03, type: 'spring', stiffness: 160, damping: 18 }}
-                className={cn('w-full rounded-[5px]', dark ? (hot ? 'bg-white' : 'bg-white/35') : hot ? 'bg-black' : 'bg-neutral-300')} />
+                transition={{ delay: delay + i * step, type: 'spring', stiffness: 160, damping: 18 }}
+                className={cn('w-full', data.length > 20 ? 'rounded-[3px]' : 'rounded-[5px]', tone)} />
             ) : (
-              <motion.div initial={reduce ? false : { scale: 0 }} animate={{ scale: 1 }} transition={{ delay: delay + i * 0.03 }}
+              <motion.div initial={reduce ? false : { scale: 0 }} animate={{ scale: 1 }} transition={{ delay: delay + i * step }}
                 className={cn('mx-auto h-[5px] w-full rounded-full', dark ? (hot ? 'bg-white/70' : 'bg-white/15') : hot ? 'bg-black/60' : 'bg-neutral-200')} />
             )}
             {v > 0 && (
-              <span className={cn('pointer-events-none absolute -top-7 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[10px] font-semibold opacity-0 transition group-hover/bar:opacity-100',
-                dark ? 'bg-white text-black' : 'bg-black text-white')}>
-                {format(v)}
+              <span className={cn('pointer-events-none absolute -top-7 z-10 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[10px] font-semibold opacity-0 transition group-hover/bar:opacity-100',
+                place, dark ? 'bg-white text-black' : 'bg-black text-white')}>
+                <span className="font-medium opacity-60">{b.label}</span> · {format(v)}
               </span>
             )}
           </div>
