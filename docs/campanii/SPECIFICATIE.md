@@ -164,7 +164,23 @@ campaniei noastre. Etichetarea automată (gclid) rămâne în paralel, pentru Go
 ## 4. Produsele
 
 Motivele de excludere din plan: fără stoc, respins la Google, preț neconfirmat, netrimis,
-scos de om, scos de pilot (§6).
+scos de om, scos de pilot (§6), mai scump decât piața.
+
+- **Mai scump decât piața** (`above_market`, `lib/campaigns/plan.ts`): prețul de pe site față
+  de media pieței din raportul Google de competitivitate a prețului (§8), pe ID-ul din Merchant
+  Center.
+  - Peste +10% (`MARKET_OUT`), oferta iese singură din campanii, din cea principală și din
+    grupe. Revine singură abia la cel mult +5% (`MARKET_BACK`): planul ține minte motivul de
+    data trecută (`plan_reason`), ca un produs de lângă prag să nu intre și să iasă zilnic.
+  - Alegerea omului câștigă: „Inclus de tine” rămâne în campanie, „Scos de tine” rămâne scos.
+    Primele vin motivele care țin de magazin (stocul, Google) și cele ale pilotului.
+  - Fără reper (Google nu are cu ce compara), oferta rulează. Un raport tăiat la limita citirii
+    (`PRICE_REPORT_LIMIT`) sau o citire eșuată nu spune nimic despre ofertele care lipsesc: cele
+    scoase pentru preț rămân scoase, nimic nou nu iese.
+  - Un raport mai vechi de 7 zile (`MARKET_MAX_AGE_DAYS`) nu se mai folosește. Un raport nou, dar
+    gol, nu îl înlocuiește pe ultimul plin.
+  - Se aplică la fiecare socotire a planului. Pilotul pune arborii la zi o dată pe zi
+    (`reconcileProducts`), în ambele moduri, ca la stoc.
 
 - **Unde se aplică:** în arborele de produse al campaniei, după ID-ul ofertei din
   Merchant Center (`commerce_offers.merchant_offer_id`). Nu atingem `pause` sau
@@ -370,7 +386,8 @@ se mai bazează pe el.
 `merchant_insights`. Rapoartele sunt disponibile doar dacă contul e eligibil; altfel
 lipsesc fără eroare.
 - `price_competitiveness_product_view`: prețul tău față de prețul de referință din țară.
-  Recomandare: produsele mai scumpe cu ≥ 5% decât piața, ordonate după vânzări.
+  Recomandare: produsele mai scumpe cu ≥ 5% decât piața, ordonate după vânzări. Peste +10%,
+  planul le scoate singur din campanii (§4).
 - `price_insights_product_view`: prețul sugerat de Google și schimbarea estimată a
   conversiilor. Recomandare: produsele unde Google estimează ≥ 10% mai multe conversii
   la prețul sugerat.

@@ -85,7 +85,7 @@
   "merchant_demoted_title": "Produse afișate mai rar din cauza unor probleme: {{count}}",
   "merchant_demoted_body": "Google le arată, dar mai rar decât ar putea, din cauza unor date lipsă sau greșite. Mesajul Google (în engleză) este lângă fiecare.",
   "price_above_market_title": "Produse mai scumpe decât piața: {{count}}",
-  "price_above_market_body": "Google compară prețul tău cu al altor magazine pentru același produs. Cu peste {{pct}}% mai scump, reclama aduce clicuri care nu se transformă în comenzi.",
+  "price_above_market_body": "Google compară prețul tău cu al altor magazine pentru același produs. Cu peste {{pct}}% mai scump, reclama aduce clicuri care nu se transformă în comenzi. Produsele cu peste {{out}}% mai scumpe ies singure din campanii și revin când prețul lor se apropie de piață, afară de cele pe care le-ai inclus tu.",
   "note_price_benchmark": "{{price}} · piața {{benchmark}} (+{{pct}}%)",
   "price_suggestions_title": "Prețuri sugerate de Google: {{count}}",
   "price_suggestions_body": "Google estimează că, la prețul sugerat, produsele ar aduce mult mai multe vânzări. Verifică dacă prețul ți se potrivește.",

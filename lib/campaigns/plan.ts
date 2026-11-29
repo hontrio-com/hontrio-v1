@@ -3,6 +3,7 @@ import type { AdsMode, Offer, ProductTotals, Sales } from '@/lib/commerce/ads-da
 import type { SetupStatus, StoreSetup } from '@/lib/commerce/setup'
 import { purchaseConversions30, type AuditResult } from '@/lib/google/audit'
 import { EXCLUDE_LABEL, MAX_LISTING_ITEMS, normalizeItemId } from '@/lib/google/operations'
+import type { MarketPrices } from '@/lib/merchant/market'
 
 // =============================================
 // Planul de campanie — ce va crea Hontrio în contul Google Ads al omului,
@@ -55,6 +56,13 @@ export const START_BUDGET_SHARE = 0.2
  */
 export const MIN_AOV_ORDERS = 10
 export type AovBasis = 'orders' | 'prices'
+/**
+ * Regula prețului, după media pieței din raportul Google (lib/merchant/market.ts): un produs cu prețul de pe site cu
+ * peste MARKET_OUT mai mare iese singur din campanii și revine singur când ajunge la cel mult MARKET_BACK peste piață.
+ * Pragul de întoarcere e mai jos, ca un produs aflat chiar lângă prag să nu intre și să iasă în fiecare zi.
+ */
+export const MARKET_OUT = 0.10
+export const MARKET_BACK = 0.05
 
 export type Reason =
   // Nu pot rula: se repară în magazin
@@ -63,11 +71,13 @@ export type Reason =
   | 'manual'
   // Scoasă de pilot după cifrele din Google Ads (omul o poate include la loc)
   | 'ads_no_sales' | 'ads_unprofitable'
+  // Mai scumpă decât piața: iese și revine singură, după raportul Google (omul o poate include la loc)
+  | 'above_market'
   // Poate rula, dar în campania unei grupe lansate, nu în cea principală
   | 'in_group'
 
 /** Motivele pentru care o ofertă care ar putea rula e scoasă din campanie (în arborele de produse). */
-export const CAMPAIGN_EXCLUSIONS: Reason[] = ['manual', 'ads_no_sales', 'ads_unprofitable']
+export const CAMPAIGN_EXCLUSIONS: Reason[] = ['manual', 'ads_no_sales', 'ads_unprofitable', 'above_market']
 
 /** Eticheta Hontrio pe ofertele scoase din campanie (ID-ul ofertei → eticheta), pentru sursa suplimentară. */
 export function exclusionLabelMap(plan: Pick<Plan, 'offers'>): Map<string, string> {
@@ -145,6 +155,8 @@ export type PlanInput = {
   googleSales30?: Sales
   /** Cifrele Google pe produs în 30 de zile (ID-ul din Merchant Center, cu litere mici). */
   products30?: ProductTotals
+  /** Media pieței pe produs (raportul Google de competitivitate a prețului); lipsă = regula prețului nu se aplică. */
+  market?: MarketPrices | null
   /**
    * Grupele omului: `assigned` = grupa fiecărei oferte (lansată sau ciornă), `live` = grupele
    * lansate, ale căror produse ies din campania principală.
@@ -262,7 +274,24 @@ export function lossLimitOf(aov: number | null): Plan['structure']['loss_limit']
     : null
 }
 
-function reasonOf(o: Offer, statusKnown: boolean): Reason | null {
+/** Cât de scump e prețul față de media pieței (0,12 = cu 12% peste ea); null = fără reper. */
+export function marketGap(price: number, benchmark: number | null | undefined): number | null {
+  if (!benchmark || !(benchmark > 0) || !(price > 0)) return null
+  return Math.round((price / benchmark - 1) * 1e4) / 1e4
+}
+
+/**
+ * Oferta iese (sau rămâne scoasă) din campanii pentru preț. `wasOut` = ultima socotire a planului o scosese tot pentru
+ * preț: atunci se întoarce abia la cel mult MARKET_BACK peste piață. Fără reper rămâne scoasă doar cât timp raportul
+ * e tăiat; dintr-un raport întreg lipsește când Google nu mai are cu ce s-o compare, deci revine.
+ */
+export function aboveMarket(price: number, benchmark: number | null | undefined, wasOut: boolean, complete: boolean): boolean {
+  const gap = marketGap(price, benchmark)
+  if (gap === null) return wasOut && !complete
+  return gap > (wasOut ? MARKET_BACK : MARKET_OUT)
+}
+
+function reasonOf(o: Offer, statusKnown: boolean, itemId: string | null, market: MarketPrices | null): Reason | null {
   if (!o.available) return 'out_of_stock'
   if (o.google_status && REJECTED.includes(o.google_status)) return 'google_rejected'
   if (o.google_status === 'exclus') return 'price_unconfirmed'
@@ -272,6 +301,9 @@ function reasonOf(o: Offer, statusKnown: boolean): Reason | null {
   if (o.ads_mode === 'exclude') return 'manual'
   if (o.ads_mode === 'include') return null
   if (o.ads_auto_reason) return o.ads_auto_reason === 'no_sales' ? 'ads_no_sales' : 'ads_unprofitable'
+  // Prețul față de piață: reperul e pe produsul din Merchant Center, același pe care se exclude în campanie
+  const benchmark = market && itemId ? market.benchmarks.get(itemId.trim().toLowerCase()) : undefined
+  if (market && itemId && aboveMarket(o.price, benchmark, o.plan_reason === 'above_market', market.complete)) return 'above_market'
   return null
 }
 
@@ -308,7 +340,7 @@ export function buildPlan(input: PlanInput): Plan {
     const ads = itemId ? input.products30?.get(itemId.trim().toLowerCase()) : undefined
     const groupId = input.groups?.assigned.get(o.offer_id) ?? null
     // Motivul de excludere vine întâi (un produs epuizat nu rulează nicăieri); grupa, doar pentru cele eligibile
-    const reason = reasonOf(o, statusKnown)
+    const reason = reasonOf(o, statusKnown, itemId, input.market ?? null)
     return {
       offer_id: o.offer_id,
       item_id: itemId,

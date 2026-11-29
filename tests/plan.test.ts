@@ -135,6 +135,73 @@ test('excluderile: alegerea omului și pilotul, după ID-ul din Merchant Center'
   assert.equal(p.exclusions.mode, 'items')
 })
 
+test('mai scump decât piața: iese peste +10%, revine abia la cel mult +5%, alegerea omului și pilotul vin întâi', () => {
+  const market = {
+    complete: true,
+    benchmarks: new Map([
+      ['over', 89], // 100 față de 89: +12,36%, iese
+      ['edge', 100], // 110 față de 100: fix +10%, rămâne
+      ['near', 95], // +5,26%, rămâne
+      ['held', 94], // scos ieri pentru preț, acum +6,38%: încă peste +5%, rămâne scos
+      ['back', 96], // scos ieri pentru preț, acum +4,17%: revine
+      ['mine', 50], // omul l-a inclus: rămâne, oricât de scump
+      ['gone', 50], // epuizat: motivul magazinului vine întâi
+      ['pilot', 50], // scos de pilot: motivul lui rămâne
+    ]),
+  }
+  const p = buildPlan(input({
+    market,
+    offers: [
+      offer('over'), offer('edge', { price: 110 }), offer('near'),
+      offer('held', { plan_reason: 'above_market' }), offer('back', { plan_reason: 'above_market' }),
+      offer('mine', { ads_mode: 'include' }), offer('gone', { available: false }), offer('pilot', { ads_auto_reason: 'no_sales' }),
+      // Fără reper: rulează; unul scos ieri pentru preț, care lipsește dintr-un raport întreg, revine
+      offer('nobench'), offer('lost', { plan_reason: 'above_market' }),
+    ],
+  }))
+  const reason = (id: string) => p.offers.find(o => o.offer_id === id)!.reason
+  assert.equal(reason('over'), 'above_market')
+  assert.equal(reason('edge'), null)
+  assert.equal(reason('near'), null)
+  assert.equal(reason('held'), 'above_market')
+  assert.equal(reason('back'), null)
+  assert.equal(reason('mine'), null)
+  assert.equal(reason('gone'), 'out_of_stock')
+  assert.equal(reason('pilot'), 'ads_no_sales')
+  assert.equal(reason('nobench'), null)
+  assert.equal(reason('lost'), null)
+  // Se exclude în arborele campaniei, ca orice ofertă scoasă
+  assert.deepEqual([...p.exclusions.item_ids].sort(), ['held', 'over', 'pilot'])
+  assert.equal(p.summary.by_reason.above_market, 2)
+
+  // Fără raport (sau unul prea vechi) regula nu se aplică
+  const none = buildPlan(input({ market: null, offers: [offer('over'), offer('held', { plan_reason: 'above_market' })] }))
+  assert.deepEqual(none.offers.map(o => o.reason), [null, null])
+})
+
+test('mai scump decât piața: un raport tăiat ține ce a scos, iar grupele lansate pierd și ele produsul', () => {
+  const cut = { complete: false, benchmarks: new Map([['over', 80]]) }
+  const p = buildPlan(input({
+    market: cut,
+    offers: [offer('over'), offer('lost', { plan_reason: 'above_market' }), offer('nobench')],
+  }))
+  const reason = (id: string) => p.offers.find(o => o.offer_id === id)!.reason
+  assert.equal(reason('over'), 'above_market')
+  // Lipsește din raportul tăiat: rămâne scos, dar nimic nou nu iese fără reper
+  assert.equal(reason('lost'), 'above_market')
+  assert.equal(reason('nobench'), null)
+
+  // Produsul unei grupe lansate iese și din campania grupei (planul îl exclude după ID)
+  const g = buildPlan(input({
+    market: { complete: true, benchmarks: new Map([['g1', 80], ['g2', 100]]) },
+    offers: [offer('a'), offer('g1'), offer('g2')],
+    groups: { assigned: new Map([['g1', 'grp'], ['g2', 'grp']]), live: new Set(['grp']) },
+  }))
+  assert.equal(g.offers.find(o => o.offer_id === 'g1')!.reason, 'above_market')
+  assert.equal(g.offers.find(o => o.offer_id === 'g2')!.reason, 'in_group')
+  assert.deepEqual(g.exclusions.item_ids, ['g1'])
+})
+
 test('WooCommerce: excluderea merge pe ID-ul din feed (gla_…); ofertele nepotrivite se numără', () => {
   const p = buildPlan(input({
     setup: setup({ platform: 'woocommerce', platformName: 'WooCommerce', googleStatusKnown: false }),

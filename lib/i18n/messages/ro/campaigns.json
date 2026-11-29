@@ -230,6 +230,7 @@
   "blocker_merchant_foreign": "Scoate din Merchant Center produsele care nu sunt în magazin ({{count}}), ca să nu intre în campanie",
   "reason_ads_no_sales": "Fără vânzări din reclame",
   "reason_ads_unprofitable": "Costă mai mult decât vinde",
+  "reason_above_market": "Mai scump decât piața",
   "check_account_manager": "Contul ales este un cont de manager, iar campaniile rulează doar în conturi de advertiser.",
   "check_currency_mismatch": "Moneda contului ({{account}}) diferă de a magazinului ({{store}}).",
   "check_auto_tagging_off": "Etichetarea automată (gclid) este oprită, așa că Google nu poate lega clicurile de comenzi. Pornește-o din setările contului Google Ads.",

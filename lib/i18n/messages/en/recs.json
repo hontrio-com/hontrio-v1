@@ -85,7 +85,7 @@
   "merchant_demoted_title": "Products shown less because of issues: {{count}}",
   "merchant_demoted_body": "Google shows them, but less often than it could, because of missing or wrong data. Google's message (in English) is next to each one.",
   "price_above_market_title": "Products pricier than the market: {{count}}",
-  "price_above_market_body": "Google compares your price with other stores' for the same product. At more than {{pct}}% above, the ad brings clicks that don't turn into orders.",
+  "price_above_market_body": "Google compares your price with other stores' for the same product. At more than {{pct}}% above, the ad brings clicks that don't turn into orders. Products more than {{out}}% above leave your campaigns on their own and come back once their price gets close to the market, except the ones you included yourself.",
   "note_price_benchmark": "{{price}} · market {{benchmark}} (+{{pct}}%)",
   "price_suggestions_title": "Prices suggested by Google: {{count}}",
   "price_suggestions_body": "Google estimates that at the suggested price the products would bring many more sales. Check whether the price works for you.",

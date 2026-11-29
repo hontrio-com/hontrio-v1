@@ -3,6 +3,7 @@ import type { Offer, Sales } from '@/lib/commerce/ads-data'
 import type { StoreSetup } from '@/lib/commerce/setup'
 import type { AuditResult } from '@/lib/google/audit'
 import type { BestSellerRow, PriceCompetitivenessRow, PriceInsightRow } from '@/lib/merchant/sync'
+import { MARKET_OUT } from '@/lib/campaigns/plan'
 
 // =============================================
 // Recomandările — reguli peste datele magazinului (oferte, vânzări, setări)
@@ -359,7 +360,7 @@ export function buildRecommendations(input: EngineInput): Recommendation[] {
       recs.push({
         id: 'price_above_market', severity: above.some(x => sold(x.o).revenue > 0) ? 'medium' : 'low',
         title: { key: 'recs.price_above_market_title', params: { count: above.length } },
-        body: { key: 'recs.price_above_market_body', params: { pct: Math.round(ABOVE_MARKET * 100) } },
+        body: { key: 'recs.price_above_market_body', params: { pct: Math.round(ABOVE_MARKET * 100), out: Math.round(MARKET_OUT * 100) } },
         impact_revenue: revenueOf(above.map(x => x.o)) || null,
         items: above.slice(0, MAX_ITEMS).map(x => item(x.o, {
           key: 'recs.note_price_benchmark',

@@ -4,6 +4,7 @@ import { storeSetup, type StoreSetup } from '@/lib/commerce/setup'
 import { storeAdsAccount, type StoreAdsAccount } from '@/lib/google/accounts'
 import type { AuditResult } from '@/lib/google/audit'
 import { feedLabelForStore, merchantIdForStore } from '@/lib/merchant/sync'
+import { marketPricesFrom } from '@/lib/merchant/market'
 import { buildPlan, MAIN_TYPES, MODES, type MainType, type Mode, type Plan } from '@/lib/campaigns/plan'
 import { assignGroups, buildGroupPlans, groupOfferOf, parseGroup, todayIn, type GroupPlan, type ProductGroup } from '@/lib/campaigns/groups'
 import { planChanges, savePlanOffers } from '@/lib/campaigns/plan-store'
@@ -92,7 +93,7 @@ export async function loadPlanContext(supabase: Supabase, userId: string, store:
   const googleRes = await supabase.from('google_connections').select('status').eq('user_id', userId).maybeSingle()
   const googleConnected = googleRes.data?.status === 'active'
 
-  const [ads, draftRes, account, auditRes, groupsRes, liveRes, foreignRes] = await Promise.all([
+  const [ads, draftRes, account, auditRes, groupsRes, liveRes, foreignRes, marketRes] = await Promise.all([
     loadAdsData(supabase, store.id),
     supabase.from('ad_campaigns').select('id, daily_budget, mode, max_daily_budget, chosen_type').eq('store_id', store.id).eq('status', 'draft').maybeSingle(),
     // Contul Google Ads e al magazinului
@@ -103,9 +104,12 @@ export async function loadPlanContext(supabase: Supabase, userId: string, store:
     supabase.from('ad_campaigns').select('product_group_id, daily_budget').eq('store_id', store.id).eq('status', 'active').not('google_campaign_id', 'is', null),
     // Produsele din Merchant Center care nu sunt ale magazinului (le scrie sincronizarea Merchant)
     supabase.from('merchant_insights').select('rows').eq('store_id', store.id).eq('kind', 'foreign_items').maybeSingle(),
+    // Media pieței pe produs (raportul Google de competitivitate a prețului): regula prețului din plan
+    supabase.from('merchant_insights').select('rows, fetched_at').eq('store_id', store.id).eq('kind', 'price_competitiveness').maybeSingle(),
   ])
   const errors = [...ads.errors]
   if (foreignRes.error) errors.push(`merchant_insights: ${foreignRes.error.message}`)
+  if (marketRes.error) errors.push(`merchant_insights: ${marketRes.error.message}`)
   const foreignIds = Array.isArray(foreignRes.data?.rows) ? (foreignRes.data.rows as unknown[]).filter((x): x is string => typeof x === 'string') : []
   if (draftRes.error) errors.push(`ad_campaigns: ${draftRes.error.message}`)
   if (auditRes.error) errors.push(`google_audits: ${auditRes.error.message}`)
@@ -152,6 +156,8 @@ export async function loadPlanContext(supabase: Supabase, userId: string, store:
     googleAds30: ads.data.googleAds30,
     googleSales30: ads.data.googleSales30,
     products30: ads.data.products30,
+    // Citirea eșuată: ce scosese prețul rămâne scos și nimic nou nu iese (ca la un raport tăiat, fără niciun reper)
+    market: marketRes.error ? { benchmarks: new Map(), complete: false } : marketPricesFrom(marketRes.data, store.currency || 'RON', Date.now()),
     groups: { assigned, live: liveGroups },
     settings: { daily_budget: draft.daily_budget, mode: draft.mode, max_daily_budget: draft.max_daily_budget, campaign_type: draft.campaign_type },
   })

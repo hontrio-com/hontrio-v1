@@ -9,6 +9,7 @@ import {
   type DataSourceReference, type ReportRow,
 } from '@/lib/merchant/api'
 import { dominantFeed, foreignItems, freeLabelIndex, matchProducts, shoppingIssues, shoppingStatus, type OfferRef } from '@/lib/merchant/match'
+import { PRICE_REPORT_LIMIT } from '@/lib/merchant/market'
 
 // =============================================
 // Sincronizarea cu Merchant Center-ul magazinului (cron zilnic și la cerere):
@@ -147,7 +148,7 @@ async function fetchInsights(token: string, merchantId: string, country: string)
       SELECT id, offer_id, title, price, benchmark_price, report_country_code
       FROM price_competitiveness_product_view
       WHERE report_country_code = '${c}'
-      LIMIT 2000`)
+      LIMIT ${PRICE_REPORT_LIMIT}`)
     out.push({
       kind: 'price_competitiveness',
       rows: rows.map(r => view(r, 'priceCompetitivenessProductView')).map((v): PriceCompetitivenessRow => {
@@ -327,8 +328,11 @@ export async function syncMerchant(storeId: string, opts: { auditMerchantId?: st
       }
     }
 
-    // 3. Rapoartele de piață
-    const insights = country ? await fetchInsights(token, merchantId, country) : []
+    // 3. Rapoartele de piață. Un raport de prețuri gol nu îl înlocuiește pe ultimul plin: regula prețului din plan
+    //    l-ar citi ca „fără reper” și ar pune la loc într-o zi tot ce scosese prețul (îl uită singură după
+    //    MARKET_MAX_AGE_DAYS zile, dacă rămâne gol)
+    const insights = (country ? await fetchInsights(token, merchantId, country) : [])
+      .filter(i => i.kind !== 'price_competitiveness' || i.rows.length > 0)
     const now = new Date().toISOString()
     if (insights.length) {
       await supabase.from('merchant_insights').upsert(insights.map(i => ({ store_id: storeId, kind: i.kind, rows: i.rows, fetched_at: now })), { onConflict: 'store_id,kind' })

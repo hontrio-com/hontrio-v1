@@ -221,6 +221,7 @@
   "blocker_merchant_foreign": "Remove the products that aren't in your store from Merchant Center ({{count}}) so they don't enter the campaign",
   "reason_ads_no_sales": "No sales from ads",
   "reason_ads_unprofitable": "Costs more than it sells",
+  "reason_above_market": "Pricier than the market",
   "check_account_manager": "The chosen account is a manager account, and campaigns only run in advertiser accounts.",
   "check_currency_mismatch": "The account currency ({{account}}) differs from the store's ({{store}}).",
   "check_auto_tagging_off": "Auto-tagging (gclid) is off, so Google can't connect clicks to orders. Turn it on in the Google Ads account settings.",
