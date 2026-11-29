@@ -21,17 +21,15 @@ export type ActionItem = {
   created_at: string
 }
 
-/** O zi din evoluția campaniilor Hontrio, la un loc. */
-export type SeriesPoint = { date: string; cost: number; value: number; conversions: number }
-
+/**
+ * Ce primește pagina de la GET /api/campaigns/plan. Cifrele campaniilor pe perioada aleasă vin separat, de la
+ * GET /api/campaigns/figures (lib/campaigns/figures.ts).
+ */
 export type CampaignsData = {
   store: {
     platform: string; supported: boolean; store_name?: string | null; currency?: string
-    /**
-     * Ultima trecere a pilotului și, dacă n-a putut lucra (cont necitit, acces pierdut), de ce: cheie salvată.
-     * `live_at`: când s-au citit cifrele ultimei zile din serie, dacă e ziua de azi (citirea din oră în oră).
-     */
-    pilot?: { synced_at: string | null; error: string | null; live_at?: string | null }
+    /** Ultima trecere a pilotului și, dacă n-a putut lucra (cont necitit, acces pierdut), de ce: cheie salvată. */
+    pilot?: { synced_at: string | null; error: string | null }
   } | null
   plan: Plan | null
   audit?: AuditData | null
@@ -39,8 +37,6 @@ export type CampaignsData = {
   proposals?: ActionItem[]
   journal?: ActionItem[]
   groups?: GroupPlan[]
+  /** Ziua de azi a magazinului (AAAA-LL-ZZ). */
   today?: string
-  series?: SeriesPoint[]
-  /** Cifrele de vânzări au luat comenzile din magazin acolo unde Google a numărat mai puține. */
-  store_counted?: boolean
 }

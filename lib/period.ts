@@ -1,10 +1,11 @@
 // =============================================
-// Perioada Dashboard-ului, în funcții pure (le folosesc și serverul, și pagina):
-// ce zile arată cifrele, în fusul magazinului (azi, ieri, ultimele 7, 30 sau 90
-// de zile, luna aceasta, luna trecută, ultimele 12 luni sau zilele alese în
+// Perioada cifrelor (Prezentarea generală, Campanii, fișa unei campanii,
+// Rapoarte), în funcții pure (le folosesc și serverul, și paginile): ce zile
+// arată cifrele, în fusul magazinului (azi, ieri, ultimele 7, 30 sau 90 de
+// zile, luna aceasta, luna trecută, ultimele 12 luni sau zilele alese în
 // calendar), cu ce zile se compară (tot atâtea, chiar dinainte) și pe ce zile
-// stau barele cardurilor: perioada, dar cel puțin 14 zile, ca o zi singură să
-// se vadă printre cele dinainte.
+// stau barele și graficele: perioada, dar cel puțin 14 zile, ca o zi singură
+// să se vadă printre cele dinainte.
 // =============================================
 
 export const PRESETS = ['today', 'yesterday', '7', '30', 'month', 'last_month', '90', '365'] as const
@@ -84,6 +85,32 @@ export function resolvePeriod(key: string | null | undefined, today: string, fro
     window_from: days < MIN_WINDOW ? addDays(range.to, -(MIN_WINDOW - 1)) : range.from,
     today,
   }
+}
+
+/**
+ * Perioada pe zilele cu cifre citite din Google Ads (o zi necitită nu e o zi fără vânzări): se oprește la ultima zi
+ * citită și se compară cu tot atâtea zile chiar dinainte. null = nicio zi a perioadei nu e citită încă.
+ */
+export function readPeriod(p: Period, lastDay: string): Period | null {
+  if (lastDay >= p.to) return p
+  if (lastDay < p.from) return null
+  const days = daysBetween(p.from, lastDay) + 1
+  return {
+    ...p,
+    to: lastDay,
+    days,
+    prev_from: addDays(p.from, -days),
+    prev_to: addDays(p.from, -1),
+    window_from: days < MIN_WINDOW ? addDays(lastDay, -(MIN_WINDOW - 1)) : p.from,
+  }
+}
+
+/** Graficele merg pe zile până la atâtea zile, apoi pe săptămâni. */
+export const CHART_DAYS = 92
+
+/** Perioada din adresa unei cereri: `?period=…`, `?period=custom&from=…&to=…` sau vechiul `?days=7|30|90`. */
+export function periodFromParams(params: URLSearchParams, today: string): Period {
+  return resolvePeriod(params.get('period') ?? params.get('days'), today, params.get('from'), params.get('to'))
 }
 
 /** Parametrii adresei pentru o alegere (`period=30`, sau `period=custom&from=…&to=…`). */

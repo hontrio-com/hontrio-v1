@@ -13,7 +13,7 @@ import type { CampaignView, ViewStatus } from '@/components/campaigns/views'
 
 // =============================================
 // Lista campaniilor (ca tabelele Stripe): fiecare rând e o campanie a
-// omului (principala sau o grupă), cu starea, banii pe 30 de zile și
+// omului (principala sau o grupă), cu starea, banii pe perioada aleasă și
 // tendința; un clic deschide fișa ei.
 // =============================================
 
@@ -101,12 +101,12 @@ export function CampaignTable({ views, plan, f, onOpen, compact }: {
               </Td>
               <Td><Badge tone={s.tone} dot live={s.live}>{t(s.key)}</Badge></Td>
               {!compact && <Td align="right" className="text-neutral-700">{v.budget !== null ? f.money.format(v.budget) : '—'}</Td>}
-              <Td align="right" className={silent ? 'text-neutral-300' : 'text-neutral-700'}>{silent ? '—' : f.money.format(v.last30.cost)}</Td>
-              {!compact && <Td align="right" className={silent ? 'text-neutral-300' : 'text-neutral-700'}>{silent ? '—' : f.money.format(v.last30.value)}</Td>}
+              <Td align="right" className={silent ? 'text-neutral-300' : 'text-neutral-700'}>{silent ? '—' : f.money.format(v.totals.cost)}</Td>
+              {!compact && <Td align="right" className={silent ? 'text-neutral-300' : 'text-neutral-700'}>{silent ? '—' : f.money.format(v.totals.value)}</Td>}
               {/* ROAS sub 1: reclamele au costat mai mult decât au adus vânzările */}
               <Td align="right" className={silent || v.roas === null ? 'text-neutral-300' : v.roas < 1 ? 'font-medium text-red-600' : 'font-medium text-neutral-900'}>{silent || v.roas === null ? '—' : f.num.format(v.roas)}</Td>
               <Td align="right" className={silent ? 'text-neutral-300' : 'text-neutral-700'}>
-                {silent ? '—' : f.num.format(Math.round(v.last30.conversions * 10) / 10)}
+                {silent ? '—' : f.num.format(Math.round(v.totals.conversions * 10) / 10)}
               </Td>
               {!compact && (
                 <Td>

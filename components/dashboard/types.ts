@@ -1,4 +1,4 @@
-import type { Period } from '@/lib/dashboard/period'
+import type { Period } from '@/lib/period'
 
 // =============================================
 // Ce primește Dashboard-ul de la GET /api/overview.

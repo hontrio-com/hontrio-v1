@@ -427,7 +427,8 @@ Toate au RLS pornit și le citește doar serverul, ca `commerce_*`.
 
 ## 11. API intern
 
-- `GET /api/campaigns/plan`: planul, auditul salvat, campaniile lansate, propunerile (fără cele mai vechi de 7 zile), ultimele metrici (până azi, dacă cifrele de azi au fost citite), ultima trecere a pilotului și eroarea ei.
+- `GET /api/campaigns/plan`: planul, auditul salvat, campaniile lansate, propunerile (fără cele mai vechi de 7 zile), ultima trecere a pilotului și eroarea ei. Fără cifrele campaniilor: ele țin de perioada aleasă în pagină.
+- `GET /api/campaigns/figures?period=…`: cifrele campaniilor Hontrio pe perioada aleasă (azi, ieri, 7/30/90 de zile, luna aceasta, luna trecută, 12 luni sau zilele din calendar, `lib/period.ts`), față de tot atâtea zile chiar dinainte: pe zi, toate la un loc, și pe fiecare campanie Google (`lib/campaigns/figures.ts`). Perioada se oprește la ultima zi citită din Google Ads (o zi necitită nu e o zi fără vânzări); o perioadă mai scurtă de 14 zile se vede pe grafic printre zilele dinaintea ei. Aceeași perioadă o primesc fișa unei campanii (`GET /api/campaigns/stats`) și Rapoartele.
   Planul pleacă **fără lista ofertelor** (`planForPage`), iar grupele fără membri și ID-uri: un catalog
   de 42.000 de oferte (eSAFE.ro) făcea 21 MB, peste limita de 4,5 MB a funcțiilor Vercel. Cifrele
   paginilor sunt în `plan.summary` (câte oferte pe fiecare motiv, categoriile, brandurile, prețurile).
@@ -445,7 +446,7 @@ Toate au RLS pornit și le citește doar serverul, ca `commerce_*`.
 - `POST /api/campaigns/groups`, `PATCH/DELETE /api/campaigns/groups/{id}`: grupele de produse ale omului (§13).
 - `POST /api/campaigns/actions`: aprobă sau respinge o propunere (verifică vârsta ei, o ia o singură cerere, iar bugetul se verifică din nou față de bugetul maxim, §6).
 - `PATCH /api/campaigns/{id}`: pauză sau repornire, cerute de om.
-- `GET /api/reports`: Rapoartele.
+- `GET /api/reports?period=…`: Rapoartele, pe perioada aleasă; vânzările de pe site din `commerce_sales_report_range` (migrarea 040). Căutările rămân pe ultimele 30 de zile ale trecerii zilnice.
 - `POST /api/merchant/sync`: reîmprospătează datele din Merchant Center (etichetele, după `merchantLabels`, §4).
 - `GET/PATCH /api/integrations/google/merchant`: contul Merchant al magazinului; alegerea lui, ca și
   a contului Google Ads (`PATCH /api/integrations/google/accounts`), pune pilotul la rând la ora următoare (§6).

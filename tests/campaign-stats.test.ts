@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { addRow, change, derive, emptyTotals, isStatsPeriod } from '@/lib/campaigns/stats'
+import { addRow, change, derive, emptyTotals } from '@/lib/campaigns/stats'
 
 // Fișa unei campanii: sumele din Google Ads și ce se socotește din ele. O împărțire la zero nu are rezultat.
 
@@ -38,6 +38,4 @@ test('schimbarea față de perioada de dinainte; fără bază, nimic', () => {
   assert.equal(change(10, 0), null)
   assert.equal(change(null, 5), null)
   assert.equal(change(5, null), null)
-  assert.ok(isStatsPeriod(7) && isStatsPeriod(30) && isStatsPeriod(90))
-  assert.ok(!isStatsPeriod(14))
 })

@@ -17,13 +17,13 @@ import { StatCards, type Bar, type Stat } from '@/components/dashboard/stat-card
 import { LaunchWizard } from '@/components/dashboard/launch-wizard'
 import { CampaignSurface } from '@/components/dashboard/campaign-surface'
 import { StoreSection, type SeriesDay } from '@/components/dashboard/store-section'
-import { PeriodPicker, usePeriodText } from '@/components/dashboard/period-picker'
+import { PeriodPicker, usePeriodText } from '@/components/app/period-picker'
 import { setupOf, type StepId } from '@/components/dashboard/setup'
 import type { OverviewData } from '@/components/dashboard/types'
 import { isRunning } from '@/components/campaigns/live-campaigns'
 import type { CampaignsData } from '@/components/campaigns/types'
 import type { Plan } from '@/lib/campaigns/plan'
-import { DEFAULT_PERIOD, bucketsOf, periodQuery, type Bucket, type PeriodChoice } from '@/lib/dashboard/period'
+import { DEFAULT_PERIOD, bucketsOf, periodQuery, type Bucket, type PeriodChoice } from '@/lib/period'
 
 // =============================================
 // Dashboard-ul, în designul Bezeno: salutul (cu data, o pastilă de stare și

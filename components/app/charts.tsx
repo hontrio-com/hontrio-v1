@@ -1,7 +1,7 @@
 'use client'
 
 import { useId } from 'react'
-import { Area, AreaChart, Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
+import { Area, AreaChart, Bar, BarChart, CartesianGrid, ReferenceArea, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 
 // =============================================
 // Graficele platformei, pe Recharts (github.com/recharts/recharts): linii
@@ -17,6 +17,18 @@ export const CHART = {
 } as const
 
 export type Point = { label: string; value: number }
+
+/**
+ * Perioada aleasă, pe un grafic care arată și zilele dinaintea ei (o perioadă mai scurtă de 14 zile): o bandă gri
+ * deschis de la eticheta cu care începe până la capăt și o linie punctată la început.
+ */
+function focusMarks(focus: string | undefined, last: string | undefined) {
+  if (focus === undefined || last === undefined) return null
+  return [
+    focus !== last && <ReferenceArea key="zona" x1={focus} x2={last} fill="#000" fillOpacity={0.035} strokeOpacity={0} />,
+    <ReferenceLine key="inceput" x={focus} stroke="#d4d4d4" strokeDasharray="3 3" />,
+  ]
+}
 
 /** Un grafic mic, fără axe, sub cifra unui KPI. */
 export function Sparkline({ data, color = CHART.brand, height = 44 }: { data: Point[]; color?: string; height?: number }) {
@@ -42,11 +54,13 @@ export function Sparkline({ data, color = CHART.brand, height = 44 }: { data: Po
 }
 
 /** Un grafic de evoluție, cu axe discrete și o etichetă la trecerea cu mouse-ul. */
-export function TrendChart({ data, color = CHART.brand, height = 220, format, axisFormat }: {
+export function TrendChart({ data, color = CHART.brand, height = 220, format, axisFormat, focus }: {
   /** În pixeli, sau '100%' ca să umple un părinte cu înălțimea știută. */
   data: Point[]; color?: string; height?: number | string
   /** Valoarea din eticheta de la hover; pe axă, axisFormat (mai scurt), dacă e dat. */
   format: (n: number) => string; axisFormat?: (n: number) => string
+  /** Eticheta cu care începe perioada aleasă, când graficul arată și zile dinaintea ei. */
+  focus?: string
 }) {
   const id = useId().replace(/:/g, '')
   return (
@@ -62,6 +76,7 @@ export function TrendChart({ data, color = CHART.brand, height = 220, format, ax
           <CartesianGrid vertical={false} stroke="#f0f0f0" />
           <XAxis dataKey="label" tickLine={false} axisLine={false} tick={{ fontSize: 11, fill: '#a3a3a3' }} minTickGap={32} />
           <YAxis tickLine={false} axisLine={false} tick={{ fontSize: 11, fill: '#a3a3a3' }} width={56} tickFormatter={v => (axisFormat ?? format)(Number(v))} />
+          {focusMarks(focus, data[data.length - 1]?.label)}
           <Tooltip cursor={{ stroke: '#e5e5e5' }} content={({ active, payload, label }) => active && payload?.length ? (
             <div className="rounded-lg border border-neutral-200 bg-white px-3 py-2 text-[12px] shadow-raised">
               <p className="text-neutral-500">{label}</p>
@@ -128,8 +143,10 @@ function PairTooltip({ label, rows, total }: { label: string; rows: { name: stri
 }
 
 /** Două linii pe aceeași axă: `a` neagră, cu umplere; `b` gri, punctată (ex. vânzările față de cheltuială). */
-export function DualTrend({ data, names, height = 240, format, axisFormat }: {
+export function DualTrend({ data, names, height = 240, format, axisFormat, focus }: {
   data: Pair[]; names: { a: string; b: string }; height?: number | string; format: (n: number) => string; axisFormat?: (n: number) => string
+  /** Eticheta cu care începe perioada aleasă, când graficul arată și zile dinaintea ei. */
+  focus?: string
 }) {
   const id = useId().replace(/:/g, '')
   return (
@@ -145,6 +162,7 @@ export function DualTrend({ data, names, height = 240, format, axisFormat }: {
           <CartesianGrid vertical={false} stroke="#f0f0f0" />
           <XAxis dataKey="label" tickLine={false} axisLine={false} tick={{ fontSize: 11, fill: '#a3a3a3' }} minTickGap={32} />
           <YAxis tickLine={false} axisLine={false} tick={{ fontSize: 11, fill: '#a3a3a3' }} width={56} tickFormatter={v => (axisFormat ?? format)(Number(v))} />
+          {focusMarks(focus, data[data.length - 1]?.label)}
           <Tooltip cursor={{ stroke: '#e5e5e5' }} content={({ active, payload, label }) => {
             if (!active || !payload?.length) return null
             const row = payload[0].payload as Pair
@@ -163,8 +181,10 @@ export function DualTrend({ data, names, height = 240, format, axisFormat }: {
 }
 
 /** Bare stivuite pe zile: `a` jos (negru), `b` deasupra (gri); eticheta arată și totalul. */
-export function StackedBars({ data, names, height = 200, format, axisFormat }: {
+export function StackedBars({ data, names, height = 200, format, axisFormat, focus }: {
   data: Pair[]; names: { a: string; b: string }; height?: number | string; format: (n: number) => string; axisFormat?: (n: number) => string
+  /** Eticheta cu care începe perioada aleasă, când graficul arată și zile dinaintea ei. */
+  focus?: string
 }) {
   return (
     <div style={{ height }} className="w-full">
@@ -173,6 +193,7 @@ export function StackedBars({ data, names, height = 200, format, axisFormat }: {
           <CartesianGrid vertical={false} stroke="#f0f0f0" />
           <XAxis dataKey="label" tickLine={false} axisLine={false} tick={{ fontSize: 11, fill: '#a3a3a3' }} minTickGap={28} />
           <YAxis tickLine={false} axisLine={false} tick={{ fontSize: 11, fill: '#a3a3a3' }} width={56} tickFormatter={v => (axisFormat ?? format)(Number(v))} />
+          {focusMarks(focus, data[data.length - 1]?.label)}
           <Tooltip cursor={{ fill: 'rgb(0 0 0 / 0.04)' }} content={({ active, payload, label }) => {
             if (!active || !payload?.length) return null
             const row = payload[0].payload as Pair

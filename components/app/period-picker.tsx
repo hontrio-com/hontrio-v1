@@ -7,13 +7,14 @@ import { useT } from '@/lib/i18n/context'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/app/button'
 import { popIn } from '@/components/app/float'
-import { MAX_DAYS, PRESETS, addDays, daysBetween, presetRange, type Bucket, type PeriodChoice } from '@/lib/dashboard/period'
+import { MAX_DAYS, PRESETS, addDays, daysBetween, presetRange, type Bucket, type PeriodChoice } from '@/lib/period'
 
 // =============================================
-// Perioada Dashboard-ului: o pastilă cu perioada aleasă, care deschide
-// perioadele gata făcute (azi, ieri, ultimele 7 zile…) și, alături, un
-// calendar pentru zilele tale. O perioadă gata făcută se aplică dintr-un
-// clic; în calendar alegi prima și ultima zi, apoi „Aplică".
+// Perioada cifrelor (Prezentarea generală, Campanii, fișa unei campanii,
+// Rapoarte): o pastilă cu perioada aleasă, care deschide perioadele gata
+// făcute (azi, ieri, ultimele 7 zile…) și, alături, un calendar pentru
+// zilele tale. O perioadă gata făcută se aplică dintr-un clic; în calendar
+// alegi prima și ultima zi, apoi „Aplică".
 // =============================================
 
 type Draft = { from: string | null; to: string | null }
@@ -50,13 +51,15 @@ export function usePeriodText() {
   }, [t, intlLocale])
 }
 
-export function PeriodPicker({ value, onChange, today, busy }: {
+export function PeriodPicker({ value, onChange, today, busy, size = 'md' }: {
   value: PeriodChoice
   onChange: (choice: PeriodChoice) => void
   /** Ziua de azi a magazinului (AAAA-LL-ZZ). */
   today: string
   /** Cifrele perioadei noi încă se încarcă. */
   busy?: boolean
+  /** `sm` = mai mică, pentru panouri (fișa unei campanii). */
+  size?: 'sm' | 'md'
 }) {
   const { t } = useT()
   const text = usePeriodText()
@@ -93,7 +96,8 @@ export function PeriodPicker({ value, onChange, today, busy }: {
     <Popover.Root open={open} onOpenChange={openChange}>
       <Popover.Trigger asChild>
         <button type="button" aria-label={`${t('overview.period_label')}: ${text.label(value, today)}`}
-          className="group flex h-9 items-center gap-2 rounded-full border border-line bg-white pl-3 pr-2.5 text-sm font-medium text-neutral-900 shadow-[0_1px_2px_rgba(0,0,0,0.04)] outline-none hover:border-neutral-300 focus-visible:ring-[3px] focus-visible:ring-black/15 data-[state=open]:border-neutral-400">
+          className={cn('group flex items-center gap-2 rounded-full border border-line bg-white font-medium text-neutral-900 shadow-[0_1px_2px_rgba(0,0,0,0.04)] outline-none hover:border-neutral-300 focus-visible:ring-[3px] focus-visible:ring-black/15 data-[state=open]:border-neutral-400',
+            size === 'sm' ? 'h-8 pl-2.5 pr-2 text-[13px]' : 'h-9 pl-3 pr-2.5 text-sm')}>
           <CalendarDays className={cn('size-4 text-neutral-500', busy && 'animate-pulse')} />
           <span className="max-w-[60vw] truncate">{text.label(value, today)}</span>
           <ChevronDown className="size-3.5 text-neutral-400 group-data-[state=open]:rotate-180" />

@@ -24,7 +24,10 @@ import { LaunchWizard } from '@/components/dashboard/launch-wizard'
 import { CampaignTable } from '@/components/campaigns/campaign-table'
 import { CampaignSheet } from '@/components/campaigns/campaign-sheet'
 import { GroupEditor, type Step } from '@/components/campaigns/group-editor'
+import { PeriodPicker, usePeriodText } from '@/components/app/period-picker'
+import { usePeriodData } from '@/components/app/use-period-data'
 import type { CampaignsData } from '@/components/campaigns/types'
+import type { CampaignFigures } from '@/lib/campaigns/figures'
 import { MAX_GROUPS, type ProductGroup } from '@/lib/campaigns/groups'
 import type { MainType, Mode } from '@/lib/campaigns/plan'
 
@@ -35,6 +38,8 @@ import type { MainType, Mode } from '@/lib/campaigns/plan'
 // și Planul campaniei principale (lansarea, bugetul, produsele). Fila
 // aleasă stă în adresă (?tab=), ca un link sau „înapoi" să ducă tot acolo.
 // Deasupra filelor: de ce n-a putut lucra pilotul la ultima trecere, dacă e cazul.
+// Cifrele campaniilor (Prezentarea, lista, fișa la deschidere) țin de perioada
+// aleasă sus, ca la Prezentarea generală; planul se citește o singură dată.
 // =============================================
 
 type Tab = 'overview' | 'campaigns' | 'pilot' | 'plan'
@@ -67,6 +72,9 @@ function CampaignsView() {
   const [sheet, setSheet] = useState<{ open: boolean; key: string | null }>({ open: false, key: null })
   const [handledNew, setHandledNew] = useState(false)
   const scrollTarget = useRef<string | null>(null)
+  // Cifrele campaniilor pe perioada aleasă (implicit ultimele 30 de zile)
+  const figures = usePeriodData<CampaignFigures>('/api/campaigns/figures')
+  const periodText = usePeriodText()
 
   // Starea se schimbă doar în callback-urile răspunsului, nu în efectul care pornește încărcarea
   const load = useCallback((): Promise<CampaignsData | null> =>
@@ -89,7 +97,8 @@ function CampaignsView() {
   const currency = data?.store?.currency || 'RON'
   const f = useFormats(currency)
   const plan = data?.plan ?? null
-  const views = useMemo(() => (data?.plan ? buildViews(data.plan, data.groups ?? [], data.campaigns ?? []) : []), [data])
+  const figureData = figures.data
+  const views = useMemo(() => (data?.plan ? buildViews(data.plan, data.groups ?? [], data.campaigns ?? [], figureData?.campaigns) : []), [data, figureData])
   const groupNames = useMemo(() => new Map((data?.groups ?? []).map(g => [g.group.id, g.group.name])), [data])
   const live = data?.campaigns ?? []
   const groups = data?.groups ?? []
@@ -190,10 +199,17 @@ function CampaignsView() {
   const meta = piloting
     ? <Badge tone="green" live>{t('campaigns.meta_pilot_on', { mode: t(`campaigns.mode_${mode}`) })}</Badge>
     : <Badge>{t('campaigns.meta_pilot_off')}</Badge>
+  // Perioada cifrelor: doar unde se văd cifrele campaniilor (Prezentarea cu campanii lansate și lista)
+  const today = figureData?.period.today ?? data.today ?? null
+  const showPeriod = !!today && ((tab === 'overview' && live.length > 0) || tab === 'campaigns')
+  const periodLabel = today ? periodText.label(figures.choice, today) : ''
   const actions = (
-    <Button variant="primary" onClick={() => openEditor(null)} disabled={full} title={full ? t('campaigns.group_limit', { max: MAX_GROUPS }) : undefined}>
-      <Plus />{t('campaigns.board_new')}
-    </Button>
+    <div className="flex flex-wrap items-center gap-2">
+      {showPeriod && <PeriodPicker value={figures.choice} onChange={figures.setChoice} today={today} busy={figures.busy} />}
+      <Button variant="primary" onClick={() => openEditor(null)} disabled={full} title={full ? t('campaigns.group_limit', { max: MAX_GROUPS }) : undefined}>
+        <Plus />{t('campaigns.board_new')}
+      </Button>
+    </div>
   )
   const tabs = (
     <PageTabs id="campaigns" value={tab} onChange={next => goTab(next)} items={[
@@ -233,7 +249,8 @@ function CampaignsView() {
       )}
 
       {tab === 'overview' && (live.length > 0 ? (
-        <OverviewTab plan={plan} views={views} series={data.series ?? []} storeCounted={!!data.store_counted} liveAt={data.store.pilot?.live_at ?? null} mode={mode} proposals={proposals} journal={data.journal ?? []}
+        <OverviewTab plan={plan} views={views} figures={figureData} busy={figures.busy} failed={figures.failed} onRetry={figures.reload} periodLabel={periodLabel}
+          mode={mode} proposals={proposals} journal={data.journal ?? []}
           f={f} onOpen={openView} onTab={next => goTab(next)} onNew={() => openEditor(null)} />
       ) : (
         <div className="space-y-6">
@@ -257,7 +274,7 @@ function CampaignsView() {
         </div>
       ))}
 
-      {tab === 'campaigns' && <CampaignsTab plan={plan} views={views} f={f} onOpen={openView} onNew={() => openEditor(null)} canCreate={!full} />}
+      {tab === 'campaigns' && <CampaignsTab plan={plan} views={views} f={f} onOpen={openView} onNew={() => openEditor(null)} canCreate={!full} busy={figures.busy} />}
 
       {tab === 'pilot' && (
         <PilotTab mode={mode} maxDailyBudget={plan.settings.max_daily_budget} currency={currency} proposals={proposals} journal={data.journal ?? []}
@@ -270,7 +287,7 @@ function CampaignsView() {
           onLaunched={text => { setNotice(null); setSuccess(text); goTab('overview') }} />
       )}
 
-      <CampaignSheet view={sheetView} open={sheet.open && !!sheetView} onOpenChange={open => setSheet(s => ({ ...s, open }))} plan={plan} f={f}
+      <CampaignSheet view={sheetView} open={sheet.open && !!sheetView} onOpenChange={open => setSheet(s => ({ ...s, open }))} plan={plan} f={f} period={figures.choice}
         onEdit={(g, step) => { setSheet(s => ({ ...s, open: false })); openEditor(g.group, step) }}
         onPlan={() => { setSheet(s => ({ ...s, open: false })); goTab('plan') }}
         onChanged={load} />

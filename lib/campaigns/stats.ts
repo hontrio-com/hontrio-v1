@@ -5,11 +5,6 @@
 // pure: o împărțire la zero nu are rezultat (null), nu e zero.
 // =============================================
 
-export const STATS_PERIODS = [7, 30, 90] as const
-export type StatsPeriod = (typeof STATS_PERIODS)[number]
-
-export const isStatsPeriod = (n: number): n is StatsPeriod => (STATS_PERIODS as readonly number[]).includes(n)
-
 export type Totals = { cost: number; clicks: number; impressions: number; conversions: number; value: number }
 
 export const emptyTotals = (): Totals => ({ cost: 0, clicks: 0, impressions: 0, conversions: 0, value: 0 })

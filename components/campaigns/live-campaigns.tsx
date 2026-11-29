@@ -9,10 +9,10 @@ import { cn } from '@/lib/utils'
 import type { Formats } from '@/components/app/formats'
 
 // =============================================
-// O campanie Hontrio din Google Ads: starea, cifrele pe 30 de zile (din
-// cronul zilnic), bugetul, și pauza/repornirea cerute de om. Apare în
-// fișa campaniei (principala sau o grupă), câte una pentru fiecare campanie
-// Google din spatele ei.
+// O campanie Hontrio din Google Ads: starea, cifrele pe perioada aleasă în
+// fișă, bugetul, și pauza/repornirea cerute de om. Apare în fișa campaniei
+// (principala sau o grupă), câte una pentru fiecare campanie Google din
+// spatele ei.
 // =============================================
 
 export type LiveCampaign = {
@@ -34,10 +34,10 @@ export type LiveCampaign = {
   /** De ce e oprită sau încheiată: loss_limit, user, google, graduated, scheduled. */
   paused_reason: string | null
   ended_at: string | null
-  last30: { cost: number; clicks: number; conversions: number; value: number }
-  /** Pe zi, ultimele 30 de zile. */
-  trend?: { date: string; value: number; cost: number }[]
 }
+
+/** Sumele unei campanii Google pe o perioadă. */
+export type CampaignTotals = { cost: number; clicks: number; conversions: number; value: number }
 
 /** Felul campaniei, pe scurt (pornirea, PMax, grupele omului; segmentele vechi apar ca PMax). */
 export function campaignKindKey(c: Pick<LiveCampaign, 'type' | 'segment'>): string {
@@ -52,13 +52,15 @@ export const STATUS_TONE: Record<string, Tone> = { active: 'green', paused: 'amb
 
 type Props = {
   campaign: LiveCampaign
+  /** Cifrele ei pe perioada aleasă în fișă; null = încă se încarcă (sau n-au putut fi citite). */
+  totals: CampaignTotals | null
   f: Formats
   onChanged: () => Promise<unknown>
   onError: (text: string) => void
 }
 
 /** O campanie din Google Ads, cu starea, cifrele și pauza/repornirea. */
-export function LiveCampaignItem({ campaign: c, f, onChanged, onError }: Props) {
+export function LiveCampaignItem({ campaign: c, totals, f, onChanged, onError }: Props) {
   const { t } = useT()
   const [busy, setBusy] = useState(false)
 
@@ -89,17 +91,20 @@ export function LiveCampaignItem({ campaign: c, f, onChanged, onError }: Props) 
     return null
   }
 
-  const roas = c.last30.cost > 0 ? c.last30.value / c.last30.cost : null
+  const s = totals
+  const roas = s && s.cost > 0 ? s.value / s.cost : null
   const note = stateNote()
   const stats = [
-    { label: t('campaigns.kpi_spend'), value: f.money.format(c.last30.cost) },
-    { label: t('campaigns.kpi_value'), value: f.money.format(c.last30.value) },
+    { label: t('campaigns.kpi_spend'), value: s ? f.money.format(s.cost) : '—' },
+    { label: t('campaigns.kpi_value'), value: s ? f.money.format(s.value) : '—' },
     // Sub 1, reclamele au costat mai mult decât au adus vânzările
     { label: t('campaigns.kpi_roas'), value: roas === null ? '—' : f.num.format(roas), warn: roas !== null && roas < 1 },
-    { label: t('campaigns.kpi_conversions'), value: f.num.format(Math.round(c.last30.conversions * 10) / 10) },
-    { label: t('campaigns.st_clicks'), value: f.int.format(c.last30.clicks) },
-    { label: t('campaigns.st_cpc'), value: c.last30.clicks > 0 ? f.money2.format(c.last30.cost / c.last30.clicks) : '—' },
+    { label: t('campaigns.kpi_conversions'), value: s ? f.num.format(Math.round(s.conversions * 10) / 10) : '—' },
+    { label: t('campaigns.st_clicks'), value: s ? f.int.format(s.clicks) : '—' },
+    { label: t('campaigns.st_cpc'), value: s && s.clicks > 0 ? f.money2.format(s.cost / s.clicks) : '—' },
   ]
+  // O campanie încheiată are cifre doar în perioadele în care a rulat
+  const showStats = c.status !== 'ended' || (s?.cost ?? 0) > 0
 
   return (
     <div className="rounded-xl border border-neutral-200/80 bg-white p-4">
@@ -129,17 +134,18 @@ export function LiveCampaignItem({ campaign: c, f, onChanged, onError }: Props) 
         </div>
       </div>
 
-      {/* Una încheiată n-are cifre pe 30 de zile: ce a adus rămâne în Rapoarte */}
+      {showStats && (
+        <dl className="mt-4 grid grid-cols-2 gap-px overflow-hidden rounded-lg bg-neutral-100 ring-1 ring-neutral-100 sm:grid-cols-3">
+          {stats.map(x => (
+            <div key={x.label} className="bg-white px-3 py-2.5">
+              <dt className="text-[11px] text-neutral-500">{x.label}</dt>
+              <dd className={cn('mt-0.5 text-[14px] font-semibold tabular-nums', x.warn ? 'text-red-600' : 'text-neutral-900')}>{x.value}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
       {c.status !== 'ended' && (
         <>
-          <dl className="mt-4 grid grid-cols-2 gap-px overflow-hidden rounded-lg bg-neutral-100 ring-1 ring-neutral-100 sm:grid-cols-3">
-            {stats.map(s => (
-              <div key={s.label} className="bg-white px-3 py-2.5">
-                <dt className="text-[11px] text-neutral-500">{s.label}</dt>
-                <dd className={cn('mt-0.5 text-[14px] font-semibold tabular-nums', s.warn ? 'text-red-600' : 'text-neutral-900')}>{s.value}</dd>
-              </div>
-            ))}
-          </dl>
           <p className="mt-3 text-[12px] leading-relaxed text-neutral-500">
             {[
               c.daily_budget !== null ? t('campaigns.live_budget', { budget: f.money.format(c.daily_budget) }) : null,

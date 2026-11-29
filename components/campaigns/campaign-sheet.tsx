@@ -9,20 +9,22 @@ import { Badge } from '@/components/app/badge'
 import { Button, textActionStyles } from '@/components/app/button'
 import { Callout } from '@/components/app/feedback'
 import { LiveCampaignItem } from '@/components/campaigns/live-campaigns'
-import { CampaignStats } from '@/components/campaigns/campaign-stats'
+import { CampaignStats, type StatsData } from '@/components/campaigns/campaign-stats'
+import { usePeriodData } from '@/components/app/use-period-data'
 import { STATUS, iconOf, useViewLabels } from '@/components/campaigns/campaign-table'
 import { noteParams, type Step } from '@/components/campaigns/group-editor'
 import { day, type Formats } from '@/components/app/formats'
 import type { CampaignView } from '@/components/campaigns/views'
 import type { GroupPlan, GroupRules } from '@/lib/campaigns/groups'
 import type { Plan } from '@/lib/campaigns/plan'
+import type { PeriodChoice } from '@/lib/period'
 
 // =============================================
 // Fișa unei campanii, într-un panou lateral: starea și acțiunile ei, cifrele
-// (pe 7, 30 sau 90 de zile, cu clicurile, costul pe clic, conversiile,
-// produsele și căutările, components/campaigns/campaign-stats.tsx), ce
-// produse vinde și campaniile din Google Ads din spatele ei (cu pauza și
-// repornirea).
+// pe perioada aleasă în fișă (la deschidere, cea a paginii; clicurile, costul
+// pe clic, conversiile, produsele și căutările,
+// components/campaigns/campaign-stats.tsx), ce produse vinde și campaniile din
+// Google Ads din spatele ei (cu cifrele aceleiași perioade, pauza și repornirea).
 // =============================================
 
 type Props = {
@@ -31,6 +33,8 @@ type Props = {
   onOpenChange: (open: boolean) => void
   plan: Plan
   f: Formats
+  /** Perioada paginii: fișa se deschide pe ea, apoi se poate alege alta în fișă. */
+  period: PeriodChoice
   /** Editorul campaniei pe grupă, la pasul dat. */
   onEdit: (g: GroupPlan, step: Step) => void
   /** Planul campaniei principale (și lansarea ei). */
@@ -50,7 +54,7 @@ export function CampaignSheet({ view, open, onOpenChange, ...rest }: Props) {
   )
 }
 
-function SheetBody({ view: v, onClose, plan, f, onEdit, onPlan, onChanged }: Omit<Props, 'view' | 'open' | 'onOpenChange'> & { view: CampaignView; onClose: () => void }) {
+function SheetBody({ view: v, onClose, plan, f, period, onEdit, onPlan, onChanged }: Omit<Props, 'view' | 'open' | 'onOpenChange'> & { view: CampaignView; onClose: () => void }) {
   const { t } = useT()
   const labels = useViewLabels(plan, f)
   const [confirm, setConfirm] = useState<'end' | 'delete' | null>(null)
@@ -60,8 +64,9 @@ function SheetBody({ view: v, onClose, plan, f, onEdit, onPlan, onChanged }: Omi
   const onError = (text: string) => setError(text)
   const g = v.group
   const s = STATUS[v.status]
-  const live = v.google.filter(c => c.status !== 'ended')
-  const hasNumbers = v.google.length > 0 && (v.last30.cost > 0 || live.length > 0)
+  // Cifrele campaniilor Google din spatele ei, pe perioada aleasă în fișă (cele zece cifre și fiecare campanie)
+  const idsKey = v.google.map(c => c.id).join(',')
+  const stats = usePeriodData<StatsData>(idsKey ? `/api/campaigns/stats?ids=${encodeURIComponent(idsKey)}` : null, period)
 
   async function act(kind: 'end' | 'delete') {
     if (!g) return
@@ -134,7 +139,10 @@ function SheetBody({ view: v, onClose, plan, f, onEdit, onPlan, onChanged }: Omi
         {error && <Callout tone="danger" onClose={() => setError(null)}>{error}</Callout>}
 
         {/* Cifrele: perioada, cele zece cifre, evoluția, produsele și căutările */}
-        {hasNumbers && <CampaignStats ids={v.google.map(c => c.id)} f={f} />}
+        {v.google.length > 0 && (
+          <CampaignStats stats={stats.data} busy={stats.busy} failed={stats.failed} onRetry={stats.reload}
+            choice={stats.choice} onChoice={stats.setChoice} f={f} />
+        )}
 
         {/* O grupă nelansată: planul ei pe scurt și ce trebuie știut */}
         {g && g.group.status !== 'live' && (
@@ -188,7 +196,7 @@ function SheetBody({ view: v, onClose, plan, f, onEdit, onPlan, onChanged }: Omi
           <SectionTitle>{t('campaigns.sheet_google')}</SectionTitle>
           {v.google.length ? (
             <div className="mt-3 space-y-3">
-              {v.google.map(c => <LiveCampaignItem key={c.id} campaign={c} f={f} onChanged={onChanged} onError={onError} />)}
+              {v.google.map(c => <LiveCampaignItem key={c.id} campaign={c} totals={stats.data?.campaigns[c.id] ?? null} f={f} onChanged={onChanged} onError={onError} />)}
             </div>
           ) : (
             <p className="mt-3 rounded-xl border border-dashed border-neutral-200 px-4 py-6 text-center text-[13px] text-neutral-500">{t('campaigns.sheet_google_none')}</p>

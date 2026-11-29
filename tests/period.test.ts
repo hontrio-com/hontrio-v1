@@ -1,10 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { PRESETS, bucketsOf, daysOf, isDay, periodQuery, presetRange, resolvePeriod } from '@/lib/dashboard/period'
+import { PRESETS, bucketsOf, daysOf, isDay, periodFromParams, periodQuery, presetRange, readPeriod, resolvePeriod } from '@/lib/period'
 
-// Perioada Dashboard-ului: zilele fiecărei perioade gata făcute, zilele alese
-// în calendar (în ordine, fără zile din viitor, cel mult doi ani), perioada cu
-// care se compară, de unde încep barele și cum se strâng zilele pe bare.
+// Perioada cifrelor (Prezentarea generală, Campanii, Rapoarte): zilele fiecărei
+// perioade gata făcute, zilele alese în calendar (în ordine, fără zile din
+// viitor, cel mult doi ani), perioada cu care se compară, de unde încep barele,
+// cum se strâng zilele pe bare și unde se opresc cifrele Google necitite.
 
 const TODAY = '2026-11-26'
 
@@ -99,4 +100,28 @@ test('barele: pe zile, pe săptămâni (ultima se termină în ultima zi), pe lu
   // Graficele: pe zile până la trei luni, apoi pe săptămâni, oricât de lungă ar fi perioada
   assert.equal(bucketsOf('2026-08-29', TODAY, 92)[0].unit, 'day')
   assert.ok(bucketsOf('2025-11-27', TODAY, 92).every(b => b.unit === 'week'))
+})
+
+test('cifrele Google se opresc la ultima zi citită și se compară cu tot atâtea zile dinainte', () => {
+  const p = resolvePeriod('30', TODAY)
+  // Citite până azi: perioada rămâne cum e
+  assert.equal(readPeriod(p, TODAY), p)
+  // Azi încă necitit: 29 de zile, până ieri, față de cele 29 de dinainte
+  const y = readPeriod(p, '2026-11-25')!
+  assert.deepEqual([y.from, y.to, y.days, y.prev_from, y.prev_to, y.window_from], ['2026-10-28', '2026-11-25', 29, '2026-09-29', '2026-10-27', '2026-10-28'])
+  // Azi, înainte de prima citire: nimic de arătat
+  assert.equal(readPeriod(resolvePeriod('today', TODAY), '2026-11-25'), null)
+  // O perioadă scurtă oprită mai devreme își păstrează cele 14 zile de grafic, până la ultima zi citită
+  const w = readPeriod(resolvePeriod('7', TODAY), '2026-11-24')!
+  assert.deepEqual([w.from, w.to, w.days, w.window_from], ['2026-11-20', '2026-11-24', 5, '2026-11-11'])
+})
+
+test('perioada din adresa cererii; vechiul ?days merge mai departe', () => {
+  assert.equal(periodFromParams(new URLSearchParams('period=month'), TODAY).key, 'month')
+  assert.equal(periodFromParams(new URLSearchParams('days=90'), TODAY).key, '90')
+  const c = periodFromParams(new URLSearchParams('period=custom&from=2026-11-01&to=2026-11-10'), TODAY)
+  assert.deepEqual([c.key, c.from, c.to, c.days], ['custom', '2026-11-01', '2026-11-10', 10])
+  // Ce nu se poate citi devine ultimele 30 de zile
+  assert.equal(periodFromParams(new URLSearchParams('period=abc'), TODAY).key, '30')
+  assert.equal(periodFromParams(new URLSearchParams(''), TODAY).key, '30')
 })

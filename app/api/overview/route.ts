@@ -11,7 +11,7 @@ import { storeAdsAccount } from '@/lib/google/accounts'
 import { readAllSoft } from '@/lib/ads/read-all'
 import { getT } from '@/lib/i18n/server'
 import { storeDisplayName } from '@/lib/commerce/platforms'
-import { resolvePeriod, type Period } from '@/lib/dashboard/period'
+import { resolvePeriod, type Period } from '@/lib/period'
 
 type StoreRow = PlanStore & {
   sync_status: string | null; last_error: string | null; products_count: number | null; orders_count: number | null

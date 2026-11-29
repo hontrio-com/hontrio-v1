@@ -1,12 +1,13 @@
 import type { Plan } from '@/lib/campaigns/plan'
 import type { GroupPlan } from '@/lib/campaigns/groups'
+import type { CampaignFigures } from '@/lib/campaigns/figures'
 import { isRunning, type LiveCampaign } from '@/components/campaigns/live-campaigns'
 
 // =============================================
 // Campaniile, cum le vede omul: campania principală și câte una pentru
 // fiecare grupă a lui. În spatele fiecăreia pot fi mai multe campanii Google
 // (pornirea încheiată și Performance Max-ul de după, segmentele vechi):
-// cifrele lor se adună.
+// cifrele lor pe perioada aleasă în pagină (GET /api/campaigns/figures) se adună.
 // =============================================
 
 export type ViewStatus = 'running' | 'paused' | 'draft' | 'ended' | 'not_launched'
@@ -21,26 +22,29 @@ export type CampaignView = {
   type: 'shopping' | 'performance_max'
   /** Bugetul pe zi: al celor care rulează, altfel cel plănuit. */
   budget: number | null
-  last30: { cost: number; value: number; conversions: number }
+  /** Sumele perioadei alese, ale campaniilor ei din Google Ads. */
+  totals: { cost: number; value: number; conversions: number }
   roas: number | null
+  /** Pe zi, zilele graficului (perioada, dar cel puțin 14 zile). */
   trend: { date: string; value: number; cost: number }[]
 }
 
+type ByCampaign = CampaignFigures['campaigns']
+
 const byRunning = (a: LiveCampaign, b: LiveCampaign) => Number(isRunning(b)) - Number(isRunning(a))
 
-function sum(google: LiveCampaign[]): CampaignView['last30'] {
-  return google.reduce((s, c) => ({
-    cost: s.cost + c.last30.cost,
-    value: s.value + c.last30.value,
-    conversions: s.conversions + c.last30.conversions,
-  }), { cost: 0, value: 0, conversions: 0 })
+function sum(google: LiveCampaign[], figures: ByCampaign): CampaignView['totals'] {
+  return google.reduce((s, c) => {
+    const x = figures[c.google_campaign_id ?? '']?.totals
+    return x ? { cost: s.cost + x.cost, value: s.value + x.value, conversions: s.conversions + x.conversions } : s
+  }, { cost: 0, value: 0, conversions: 0 })
 }
 
-function trendOf(google: LiveCampaign[]): CampaignView['trend'] {
+function trendOf(google: LiveCampaign[], figures: ByCampaign): CampaignView['trend'] {
   const out = new Map<string, { value: number; cost: number }>()
-  for (const c of google) for (const p of c.trend ?? []) {
+  for (const c of google) for (const p of figures[c.google_campaign_id ?? '']?.daily ?? []) {
     const prev = out.get(p.date) ?? { value: 0, cost: 0 }
-    out.set(p.date, { value: prev.value + p.value, cost: prev.cost + (p.cost ?? 0) })
+    out.set(p.date, { value: prev.value + p.value, cost: prev.cost + p.cost })
   }
   return [...out].sort((a, b) => a[0].localeCompare(b[0])).map(([date, v]) => ({ date, ...v }))
 }
@@ -51,19 +55,20 @@ function statusOf(google: LiveCampaign[], fallback: ViewStatus): ViewStatus {
   return fallback
 }
 
-export function buildViews(plan: Plan, groups: GroupPlan[], campaigns: LiveCampaign[]): CampaignView[] {
+/** `figures` = cifrele campaniilor Google pe perioada aleasă; fără ele (încă se încarcă), sumele sunt zero. */
+export function buildViews(plan: Plan, groups: GroupPlan[], campaigns: LiveCampaign[], figures: ByCampaign = {}): CampaignView[] {
   const view = (key: string, kind: CampaignView['kind'], group: GroupPlan | null, google: LiveCampaign[], fallback: ViewStatus, planned: { type: CampaignView['type']; budget: number | null }): CampaignView => {
     const running = google.filter(isRunning)
-    const totals = sum(google)
+    const totals = sum(google, figures)
     return {
       key, kind, group,
       status: statusOf(google, fallback),
       google: [...google].sort(byRunning),
       type: running.length ? (running.every(c => c.type === 'shopping') ? 'shopping' : 'performance_max') : planned.type,
       budget: running.length ? running.reduce((s, c) => s + (c.daily_budget ?? 0), 0) : planned.budget,
-      last30: totals,
+      totals,
       roas: totals.cost > 0 ? totals.value / totals.cost : null,
-      trend: trendOf(google),
+      trend: trendOf(google, figures),
     }
   }
 

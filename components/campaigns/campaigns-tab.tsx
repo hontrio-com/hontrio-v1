@@ -9,13 +9,14 @@ import { Segmented } from '@/components/app/tabs'
 import { EmptyState } from '@/components/app/feedback'
 import { FadeIn } from '@/components/app/motion'
 import { CampaignTable } from '@/components/campaigns/campaign-table'
+import { dimmed } from '@/components/app/use-period-data'
 import { STATUS_ORDER, type CampaignView } from '@/components/campaigns/views'
 import type { Formats } from '@/components/app/formats'
 import type { Plan } from '@/lib/campaigns/plan'
 
 // =============================================
-// Toate campaniile: filtrate după stare, cu banii pe 30 de zile și
-// tendința. Dedesubt, de ce și cum faci o campanie pe o parte din catalog.
+// Toate campaniile: filtrate după stare, cu banii pe perioada aleasă sus și
+// evoluția lor. Dedesubt, de ce și cum faci o campanie pe o parte din catalog.
 // =============================================
 
 type Filter = 'all' | 'running' | 'drafts' | 'ended'
@@ -27,8 +28,10 @@ const IN: Record<Filter, (v: CampaignView) => boolean> = {
   ended: v => v.status === 'ended',
 }
 
-export function CampaignsTab({ plan, views, f, onOpen, onNew, canCreate }: {
+export function CampaignsTab({ plan, views, f, onOpen, onNew, canCreate, busy = false }: {
   plan: Plan; views: CampaignView[]; f: Formats; onOpen: (v: CampaignView) => void; onNew: () => void; canCreate: boolean
+  /** Cifrele de pe ecran sunt încă ale altei perioade. */
+  busy?: boolean
 }) {
   const { t } = useT()
   const [filter, setFilter] = useState<Filter>('all')
@@ -44,7 +47,7 @@ export function CampaignsTab({ plan, views, f, onOpen, onNew, canCreate }: {
       </div>
 
       <FadeIn>
-        <Card className="overflow-hidden">
+        <Card className="overflow-hidden" style={dimmed(busy)}>
           {list.length
             ? <CampaignTable views={list} plan={plan} f={f} onOpen={onOpen} />
             : <EmptyState icon={<Megaphone />} title={t('campaigns.filter_empty_title')} description={t('campaigns.filter_empty_desc')} />}
