@@ -152,7 +152,7 @@ export async function GET(request: Request) {
       const byDay = new Map<string, Sum>()
       const byCampaign = new Map<string, Sum & { name: string; channel: string }>()
       for (const m of merged.rows) {
-        if (m.date >= adsPeriod.window_from) byDay.set(m.date, add(byDay.get(m.date) ?? ZERO, m))
+        byDay.set(m.date, add(byDay.get(m.date) ?? ZERO, m))
         if (m.date < adsPeriod.from) {
           if (m.date >= adsPeriod.prev_from) previous = add(previous, m)
           continue
@@ -199,8 +199,11 @@ export async function GET(request: Request) {
         total: kpi(total),
         previous: kpi(previous),
         hontrio: ours.size ? kpi(hontrio) : null,
-        // Fiecare zi a graficului, și cele fără cifre
-        daily: daysOf(adsPeriod.window_from, adsPeriod.to).map(date => { const s = byDay.get(date) ?? ZERO; return { date, cost: round2(s.cost), value: round2(s.value) } }),
+        // Fiecare zi citită (perioada dinainte și graficul), și cele fără cifre
+        daily: daysOf(span.start, adsPeriod.to).map(date => {
+          const s = byDay.get(date) ?? ZERO
+          return { date, cost: round2(s.cost), value: round2(s.value), conversions: round2(s.conversions) }
+        }),
         campaigns: [...byCampaign.entries()].sort((a, b) => b[1].cost - a[1].cost).map(([id, s]) => ({
           id, name: s.name, channel: s.channel, hontrio: ours.has(id), kind: kindOf.get(id) ?? null,
           cost: round2(s.cost), clicks: s.clicks, conversions: round2(s.conversions), value: round2(s.value), roas: roasOf(s),

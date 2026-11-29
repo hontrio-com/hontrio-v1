@@ -121,7 +121,7 @@ export async function GET(request: Request) {
       (id, date) => ({ google_campaign_id: id, date, cost: 0, clicks: 0, impressions: 0, conversions: 0, value: 0 }),
     )
 
-    // Perioada, cea de dinainte, fiecare campanie și fiecare zi a graficului (și zilele fără cifre)
+    // Perioada, cea de dinainte, fiecare campanie și fiecare zi citită (perioada dinainte și graficul, și zilele fără cifre)
     const totals = emptyTotals()
     const previous = emptyTotals()
     const byDay = new Map<string, Totals>()
@@ -131,9 +131,9 @@ export async function GET(request: Request) {
         addRow(totals, r)
         addRow(bucket(byGoogle, r.google_campaign_id), r)
       } else if (r.date >= ads.prev_from) addRow(previous, r)
-      if (r.date >= ads.window_from) addRow(bucket(byDay, r.date), r)
+      addRow(bucket(byDay, r.date), r)
     }
-    const daily = daysOf(ads.window_from, ads.to).map(date => ({ date, ...(byDay.get(date) ?? emptyTotals()) }))
+    const daily = daysOf(start, ads.to).map(date => ({ date, ...(byDay.get(date) ?? emptyTotals()) }))
     const perCampaign = Object.fromEntries(campaigns.map(c => [c.id, byGoogle.get(String(c.google_campaign_id)) ?? emptyTotals()]))
 
     const p = (products.data ?? { total: 0, top: [] }) as { total: number; top: Record<string, unknown>[] }

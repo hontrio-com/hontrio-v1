@@ -5,13 +5,11 @@ import { ArrowDownRight, ArrowUpRight } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useT } from '@/lib/i18n/context'
 import { Card } from '@/components/app/surface'
-import { NumberTicker } from '@/components/app/motion'
-import { Sparkline, CHART, type Point } from '@/components/app/charts'
-import { InfoTip } from '@/components/app/info-tip'
 
 // =============================================
-// O cifră-cheie (ca la Stripe): eticheta, valoarea mare, schimbarea față de
-// perioada de dinainte și evoluția ei, într-un grafic mic.
+// Cifre simple: schimbarea față de perioada de dinainte (Delta), un card cu o
+// cifră (StatCard) și un rând etichetă — valoare (DataRow). Cifrele-cheie cu
+// grafic sunt în components/app/metric-tabs.tsx.
 // =============================================
 
 /** Schimbarea în procente; `good` = în ce direcție e de bine (la cheltuială, în jos). */
@@ -64,40 +62,5 @@ export function DataRow({ label, value, strong }: { label: ReactNode; value: Rea
       <dt className="text-[13px] text-neutral-500">{label}</dt>
       <dd className={cn('text-[13px] tabular-nums', strong ? 'font-semibold text-neutral-950' : 'text-neutral-700')}>{value}</dd>
     </div>
-  )
-}
-
-export function KpiCard({ label, value, format, delta, good = 'up', series, color, help, footnote, className }: {
-  label: string
-  value: number | null
-  format: (n: number) => string
-  /** Schimbarea relativă față de perioada de dinainte (0,12 = +12%). */
-  delta?: number | null
-  good?: 'up' | 'down'
-  series?: Point[]
-  color?: string
-  help?: ReactNode
-  footnote?: ReactNode
-  className?: string
-}) {
-  return (
-    <Card className={cn('flex flex-col overflow-hidden', className)}>
-      <div className="px-4 pt-4">
-        <div className="flex items-center gap-1.5">
-          <p className="text-[13px] font-medium text-neutral-500">{label}</p>
-          {help && <InfoTip>{help}</InfoTip>}
-        </div>
-        <div className="mt-1.5 flex items-baseline gap-2">
-          <p className="text-[24px] font-semibold leading-none tracking-[-0.02em] text-neutral-950 tabular-nums">
-            {value === null ? '—' : <NumberTicker value={value} format={format} />}
-          </p>
-          {delta !== undefined && <Delta value={delta ?? null} good={good} />}
-        </div>
-        {footnote && <p className="mt-1.5 text-[12px] text-neutral-400">{footnote}</p>}
-      </div>
-      <div className="mt-auto pt-3">
-        {series && series.length > 1 ? <Sparkline data={series} color={color ?? CHART.brand} /> : <div className="h-11" />}
-      </div>
-    </Card>
   )
 }

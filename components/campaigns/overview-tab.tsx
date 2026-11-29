@@ -1,40 +1,40 @@
 'use client'
 
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import { ArrowRight, Bot, ChartLine, Inbox, Sparkles } from 'lucide-react'
 import { useT } from '@/lib/i18n/context'
 import { Card, CardHeader } from '@/components/app/surface'
 import { Button, textActionStyles } from '@/components/app/button'
 import { cn } from '@/lib/utils'
 import { Badge } from '@/components/app/badge'
-import { KpiCard } from '@/components/app/kpi'
-import { TrendChart, CHART } from '@/components/app/charts'
-import { Segmented } from '@/components/app/tabs'
 import { FadeIn } from '@/components/app/motion'
 import { Callout, EmptyState, Skeleton } from '@/components/app/feedback'
 import { useTimeAgo } from '@/components/app/time'
 import { usePeriodText } from '@/components/app/period-picker'
 import { dimmed } from '@/components/app/use-period-data'
+import { chartPoints, MetricTabs, type MetricTab } from '@/components/app/metric-tabs'
 import { CampaignTable } from '@/components/campaigns/campaign-table'
 import type { Formats } from '@/components/app/formats'
 import type { CampaignView } from '@/components/campaigns/views'
 import type { ActionItem } from '@/components/campaigns/types'
-import type { CampaignFigures } from '@/lib/campaigns/figures'
+import type { CampaignFigures, FiguresDay } from '@/lib/campaigns/figures'
 import type { Mode, Plan } from '@/lib/campaigns/plan'
-import { bucketsOf, CHART_DAYS, daysBetween } from '@/lib/period'
+import { bucketsOf, CHART_DAYS, daysBetween, type Bucket } from '@/lib/period'
 
 // =============================================
-// Prezentarea campaniilor: cele patru cifre care contează (vânzările aduse,
-// ROAS-ul, cheltuiala și conversiile, pe perioada aleasă sus, față de tot
-// atâtea zile chiar dinainte), evoluția lor, ce așteaptă pilotul de la tine
-// și campaniile.
+// Prezentarea campaniilor: cifrele care contează (vânzările aduse, ROAS-ul,
+// cheltuiala și conversiile), pe perioada aleasă sus, față de tot atâtea zile
+// chiar dinainte, într-o bandă de taburi cu graficul cifrei alese
+// (components/app/metric-tabs.tsx); apoi campaniile și ce așteaptă pilotul.
 // =============================================
 
-type Metric = 'value' | 'cost'
 type Sum = { cost: number; value: number; conversions: number }
 const ZERO: Sum = { cost: 0, value: 0, conversions: 0 }
+const total = (rows: FiguresDay[], key: keyof Sum) => rows.reduce((s, r) => s + r[key], 0)
+// O zi fără cheltuială n-are ROAS (nu e un ROAS de zero)
+const roasOf = (rows: FiguresDay[]) => { const c = total(rows, 'cost'); return c > 0 ? total(rows, 'value') / c : null }
 
-export function OverviewTab({ plan, views, figures, busy, failed, onRetry, periodLabel, mode, proposals, journal, f, onOpen, onTab, onNew }: {
+export function OverviewTab({ plan, views, figures, busy, failed, onRetry, mode, proposals, journal, f, onOpen, onTab, onNew }: {
   plan: Plan
   views: CampaignView[]
   /** Cifrele perioadei alese; null = încă se încarcă (sau n-au putut fi citite). */
@@ -43,8 +43,6 @@ export function OverviewTab({ plan, views, figures, busy, failed, onRetry, perio
   busy: boolean
   failed: boolean
   onRetry: () => void
-  /** Numele perioadei alese (ex. „Ultimele 30 de zile”). */
-  periodLabel: string
   mode: Mode
   proposals: ActionItem[]
   journal: ActionItem[]
@@ -55,7 +53,6 @@ export function OverviewTab({ plan, views, figures, busy, failed, onRetry, perio
 }) {
   const { t } = useT()
   const text = usePeriodText()
-  const [metric, setMetric] = useState<Metric>('value')
   const ago = useTimeAgo()
   const ads = figures?.ads ?? null
   const today = figures?.period.today ?? ''
@@ -70,24 +67,26 @@ export function OverviewTab({ plan, views, figures, busy, failed, onRetry, perio
     return figures?.ads ? { cur: sum(figures.ads.from, figures.ads.to), prev: sum(figures.ads.prev_from, figures.ads.prev_to), byDay } : { cur: ZERO, prev: ZERO, byDay }
   }, [figures])
 
-  // Graficul: perioada (cel puțin 14 zile), pe zile până la trei luni, apoi pe săptămâni
-  const buckets = ads ? bucketsOf(ads.window_from, ads.to, CHART_DAYS) : []
-  const weekly = buckets[0]?.unit === 'week'
-  const sumOf = (days: string[], key: keyof Sum) => days.reduce((s, d) => s + (byDay.get(d)?.[key] ?? 0), 0)
   // Până la primele afișări ale reclamelor (și prima citire de după ele) nu e nimic de arătat
   const noData = !ads || (figures?.daily ?? []).every(p => p.cost === 0 && p.value === 0)
   const delta = (a: number | null, b: number | null) => (noData || a === null || b === null || b === 0 ? null : (a - b) / Math.abs(b))
   const roas = (p: Sum) => (p.cost > 0 ? p.value / p.cost : null)
-  const line = (key: keyof Sum) => (noData ? undefined : buckets.map(b => ({ label: text.bucket(b, today), value: sumOf(b.days, key) })))
-  // O zi fără cheltuială n-are ROAS (nu e un ROAS de zero)
-  const roasLine = noData ? undefined : buckets.flatMap(b => {
-    const cost = sumOf(b.days, 'cost')
-    return cost > 0 ? [{ label: text.bucket(b, today), value: sumOf(b.days, 'value') / cost }] : []
-  })
+  const label = (b: Bucket) => text.bucket(b, today)
+  const points = (agg: (rows: FiguresDay[]) => number | null) => (ads ? chartPoints(ads, byDay, agg, label) : [])
+  const money = (n: number) => f.money.format(n)
+  const tabs: MetricTab[] = [
+    { key: 'value', label: t('campaigns.kpi_value'), value: cur.value, format: money, axisFormat: n => f.compact.format(n), delta: delta(cur.value, prev.value),
+      points: points(rows => total(rows, 'value')), note: t('campaigns.kpi_value_help') },
+    { key: 'roas', label: t('campaigns.kpi_roas'), value: roas(cur), format: n => f.num.format(n), delta: delta(roas(cur), roas(prev)),
+      points: points(roasOf), note: t('campaigns.kpi_roas_help') },
+    { key: 'spend', label: t('campaigns.kpi_spend'), value: cur.cost, format: money, axisFormat: n => f.compact.format(n), delta: delta(cur.cost, prev.cost),
+      points: points(rows => total(rows, 'cost')), note: t('campaigns.kpi_spend_help') },
+    { key: 'conversions', label: t('campaigns.kpi_conversions'), value: cur.conversions, format: n => f.num.format(Math.round(n * 10) / 10), delta: delta(cur.conversions, prev.conversions),
+      points: points(rows => total(rows, 'conversions')), note: t('campaigns.kpi_conversions_help') },
+  ]
+  const weekly = ads ? bucketsOf(ads.window_from, ads.to, CHART_DAYS)[0]?.unit === 'week' : false
   // O perioadă scurtă se vede printre zilele dinaintea ei
   const focus = ads && ads.window_from < ads.from ? text.day(ads.from, today) : undefined
-  // Perioada aleasă trece de ultima zi citită din Google Ads: cifrele merg până la ea
-  const footnote = ads && figures && ads.to < figures.period.to ? t('campaigns.kpi_period_until', { period: periodLabel, to: text.day(ads.to, today) }) : periodLabel
 
   // De ce graficul e gol: perioada nu e citită încă, campaniile nu rulau atunci, primele cifre vin sau n-au cheltuit
   const launches = views.flatMap(v => v.google.map(c => c.launched_at?.slice(0, 10))).filter((d): d is string => !!d).sort()
@@ -100,8 +99,8 @@ export function OverviewTab({ plan, views, figures, busy, failed, onRetry, perio
   if (!figures && !failed) {
     return (
       <div className="space-y-6">
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">{[0, 1, 2, 3].map(i => <Skeleton key={i} className="h-[136px] rounded-xl" />)}</div>
-        <Skeleton className="h-[320px] rounded-xl" />
+        <Skeleton className="h-[380px] rounded-[1.25rem]" />
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-3"><Skeleton className="h-[260px] rounded-xl lg:col-span-2" /><Skeleton className="h-[260px] rounded-xl" /></div>
       </div>
     )
   }
@@ -114,44 +113,30 @@ export function OverviewTab({ plan, views, figures, busy, failed, onRetry, perio
         </Callout>
       )}
 
-      {/* Cifrele-cheie */}
+      {/* Cifrele-cheie și graficul cifrei alese */}
       <FadeIn>
         <div aria-busy={busy} style={dimmed(busy)}>
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-            <KpiCard label={t('campaigns.kpi_value')} value={cur.value} format={n => f.money.format(n)} delta={delta(cur.value, prev.value)}
-              series={line('value')} help={t('campaigns.kpi_value_help')} footnote={footnote} />
-            <KpiCard label={t('campaigns.kpi_roas')} value={roas(cur)} format={n => f.num.format(n)} delta={delta(roas(cur), roas(prev))}
-              series={roasLine} help={t('campaigns.kpi_roas_help')} footnote={footnote} />
-            <KpiCard label={t('campaigns.kpi_spend')} value={cur.cost} format={n => f.money.format(n)} delta={delta(cur.cost, prev.cost)} good="up"
-              series={line('cost')} color={CHART.neutral} help={t('campaigns.kpi_spend_help')} footnote={footnote} />
-            <KpiCard label={t('campaigns.kpi_conversions')} value={cur.conversions} format={n => f.num.format(Math.round(n * 10) / 10)} delta={delta(cur.conversions, prev.conversions)}
-              series={line('conversions')} help={t('campaigns.kpi_conversions_help')} footnote={footnote} />
-          </div>
+          <MetricTabs tabs={tabs} focus={focus}
+            caption={ads ? t(`campaigns.trend_hint${weekly ? '_weeks' : ''}${figures?.live_at ? '_live' : ''}`, {
+              from: text.day(ads.window_from, today), to: text.day(ads.to, today), ago: figures?.live_at ? ago(figures.live_at) : '',
+            }) : undefined}
+            empty={noData ? <EmptyState icon={<ChartLine />} title={emptyText.title} description={emptyText.body} className="py-14" /> : undefined} />
           {figures?.store_counted && <p className="mt-2 text-[12px] leading-relaxed text-neutral-500">{t('common.store_counted_note')}</p>}
         </div>
       </FadeIn>
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-        {/* Evoluția */}
+        {/* Campaniile */}
         <FadeIn delay={0.05} className="lg:col-span-2">
-          <Card className="flex h-full flex-col" style={dimmed(busy)}>
-            <CardHeader title={t('campaigns.trend_title')}
-              description={ads && buckets.length ? t(`campaigns.trend_hint${weekly ? '_weeks' : ''}${figures?.live_at ? '_live' : ''}`, {
-                from: text.day(ads.window_from, today), to: text.day(ads.to, today), ago: figures?.live_at ? ago(figures.live_at) : '',
-              }) : undefined}
-              action={noData ? undefined : <Segmented id="trend-metric" size="sm" value={metric} onChange={setMetric}
-                items={[{ value: 'value', label: t('campaigns.trend_value') }, { value: 'cost', label: t('campaigns.trend_cost') }]} />} />
-            {noData ? (
-              <EmptyState icon={<ChartLine />} title={emptyText.title} description={emptyText.body} className="py-16" />
-            ) : (
-              // Graficul umple cardul cât e de înalt (îl întinde cardul pilotului de alături)
-              <div className="relative min-h-[240px] flex-1">
-                <div className="absolute inset-x-3 bottom-4 top-4">
-                  <TrendChart data={line(metric) ?? []} format={n => f.money.format(n)} axisFormat={n => f.compact.format(n)} height="100%"
-                    color={metric === 'cost' ? CHART.neutral : CHART.brand} focus={focus} />
-                </div>
-              </div>
-            )}
+          <Card className="h-full overflow-hidden">
+            <CardHeader title={t('campaigns.board_title')} description={t('campaigns.overview_campaigns_hint')}
+              action={<>
+                <Button size="sm" variant="ghost" onClick={() => onTab('campaigns')}>{t('campaigns.overview_see_all')}<ArrowRight /></Button>
+                <Button size="sm" onClick={onNew}>{t('campaigns.board_new')}</Button>
+              </>} />
+            <div className="mt-4" style={dimmed(busy)}>
+              <CampaignTable views={views} plan={plan} f={f} onOpen={onOpen} compact />
+            </div>
           </Card>
         </FadeIn>
 
@@ -199,20 +184,6 @@ export function OverviewTab({ plan, views, figures, busy, failed, onRetry, perio
           </Card>
         </FadeIn>
       </div>
-
-      {/* Campaniile */}
-      <FadeIn delay={0.15}>
-        <Card className="overflow-hidden">
-          <CardHeader title={t('campaigns.board_title')} description={t('campaigns.overview_campaigns_hint')}
-            action={<>
-              <Button size="sm" variant="ghost" onClick={() => onTab('campaigns')}>{t('campaigns.overview_see_all')}<ArrowRight /></Button>
-              <Button size="sm" onClick={onNew}>{t('campaigns.board_new')}</Button>
-            </>} />
-          <div className="mt-4" style={dimmed(busy)}>
-            <CampaignTable views={views} plan={plan} f={f} onOpen={onOpen} compact />
-          </div>
-        </Card>
-      </FadeIn>
     </div>
   )
 }

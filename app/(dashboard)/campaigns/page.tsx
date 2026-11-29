@@ -24,7 +24,7 @@ import { LaunchWizard } from '@/components/dashboard/launch-wizard'
 import { CampaignTable } from '@/components/campaigns/campaign-table'
 import { CampaignSheet } from '@/components/campaigns/campaign-sheet'
 import { GroupEditor, type Step } from '@/components/campaigns/group-editor'
-import { PeriodPicker, usePeriodText } from '@/components/app/period-picker'
+import { PeriodPicker } from '@/components/app/period-picker'
 import { usePeriodData } from '@/components/app/use-period-data'
 import type { CampaignsData } from '@/components/campaigns/types'
 import type { CampaignFigures } from '@/lib/campaigns/figures'
@@ -74,7 +74,6 @@ function CampaignsView() {
   const scrollTarget = useRef<string | null>(null)
   // Cifrele campaniilor pe perioada aleasă (implicit ultimele 30 de zile)
   const figures = usePeriodData<CampaignFigures>('/api/campaigns/figures')
-  const periodText = usePeriodText()
 
   // Starea se schimbă doar în callback-urile răspunsului, nu în efectul care pornește încărcarea
   const load = useCallback((): Promise<CampaignsData | null> =>
@@ -202,7 +201,6 @@ function CampaignsView() {
   // Perioada cifrelor: doar unde se văd cifrele campaniilor (Prezentarea cu campanii lansate și lista)
   const today = figureData?.period.today ?? data.today ?? null
   const showPeriod = !!today && ((tab === 'overview' && live.length > 0) || tab === 'campaigns')
-  const periodLabel = today ? periodText.label(figures.choice, today) : ''
   const actions = (
     <div className="flex flex-wrap items-center gap-2">
       {showPeriod && <PeriodPicker value={figures.choice} onChange={figures.setChoice} today={today} busy={figures.busy} />}
@@ -249,7 +247,7 @@ function CampaignsView() {
       )}
 
       {tab === 'overview' && (live.length > 0 ? (
-        <OverviewTab plan={plan} views={views} figures={figureData} busy={figures.busy} failed={figures.failed} onRetry={figures.reload} periodLabel={periodLabel}
+        <OverviewTab plan={plan} views={views} figures={figureData} busy={figures.busy} failed={figures.failed} onRetry={figures.reload}
           mode={mode} proposals={proposals} journal={data.journal ?? []}
           f={f} onOpen={openView} onTab={next => goTab(next)} onNew={() => openEditor(null)} />
       ) : (

@@ -9,8 +9,8 @@ import { PageHeader } from '@/components/app/page-header'
 import { Card, CardHeader } from '@/components/app/surface'
 import { Badge, type Tone } from '@/components/app/badge'
 import { Button } from '@/components/app/button'
-import { KpiCard } from '@/components/app/kpi'
-import { ChartLegend, DualTrend, StackedBars } from '@/components/app/charts'
+import { ChartLegend, StackedBars } from '@/components/app/charts'
+import { chartPoints, MetricTabs, type MetricTab } from '@/components/app/metric-tabs'
 import { Table, Td, Th, Tr } from '@/components/app/table'
 import { Callout, EmptyState, Skeleton } from '@/components/app/feedback'
 import { FadeIn } from '@/components/app/motion'
@@ -24,7 +24,8 @@ import { bucketsOf, CHART_DAYS, type Bucket, type Period } from '@/lib/period'
 // =============================================
 // Rapoarte — ce aduc reclamele Google Ads pe perioada aleasă sus (ca la
 // Prezentarea generală): cheltuiala, valoarea conversiilor, ROAS-ul și costul
-// pe conversie, față de tot atâtea zile chiar dinainte, pe zi, campanie,
+// pe conversie, față de tot atâtea zile chiar dinainte, într-o bandă de taburi
+// cu graficul cifrei alese (components/app/metric-tabs.tsx); apoi pe campanie,
 // produs și termen de căutare; plus vânzările de pe site pe sursă și cele
 // aduse de campaniile Hontrio.
 // =============================================
@@ -46,8 +47,8 @@ type Data = {
     total: Kpi
     previous: Kpi
     hontrio: Kpi | null
-    /** Fiecare zi a graficului: perioada, dar cel puțin 14 zile. */
-    daily: { date: string; cost: number; value: number }[]
+    /** Fiecare zi citită: perioada dinainte și zilele graficului (perioada, dar cel puțin 14 zile). */
+    daily: Day[]
     campaigns: {
       id: string; name: string; channel: string; hontrio: boolean
       /** Felul campaniei Hontrio (pornire, PMax, grupă); null la ale omului. */
@@ -67,6 +68,9 @@ type Data = {
     hontrio: { orders: number; revenue: number }
   } | null
 }
+
+type Day = { date: string; cost: number; value: number; conversions: number }
+const totalOf = (rows: Day[], key: 'cost' | 'value' | 'conversions') => rows.reduce((s, r) => s + r[key], 0)
 
 /** Ca pilotul: fără vânzări, sau vânzări sub costul reclamei (ROAS sub 1). */
 type Verdict = 'below_cost' | 'sells' | 'no_sales' | 'none'
@@ -141,21 +145,33 @@ export default function ReportsPage() {
 
   // Graficele: perioada (cel puțin 14 zile), pe zile până la trei luni, apoi pe săptămâni
   const label = (b: Bucket) => text.bucket(b, today)
-  const adsBuckets = adsPeriod ? bucketsOf(adsPeriod.window_from, adsPeriod.to, CHART_DAYS) : []
+  const adsWeekly = adsPeriod ? bucketsOf(adsPeriod.window_from, adsPeriod.to, CHART_DAYS)[0]?.unit === 'week' : false
   const adsByDay = new Map((ads?.daily ?? []).map(d => [d.date, d]))
-  const adsSum = (b: Bucket, key: 'cost' | 'value') => b.days.reduce((s, d) => s + (adsByDay.get(d)?.[key] ?? 0), 0)
-  const adsPoints = adsBuckets.map(b => ({ label: label(b), cost: adsSum(b, 'cost'), value: adsSum(b, 'value') }))
-  const spark = (pick: (d: { cost: number; value: number }) => number | null) =>
-    adsPoints.length > 1 ? adsPoints.flatMap(d => { const v = pick(d); return v === null ? [] : [{ label: d.label, value: v }] }) : undefined
+  const points = (agg: (rows: Day[]) => number | null) => (adsPeriod ? chartPoints(adsPeriod, adsByDay, agg, label) : [])
   const adsFocus = adsPeriod && adsPeriod.window_from < adsPeriod.from ? text.day(adsPeriod.from, today) : undefined
   const salesBuckets = bucketsOf(p.window_from, p.to, CHART_DAYS)
   const salesByDay = new Map((sales?.daily ?? []).map(d => [String(d.day), d]))
   const salesSum = (b: Bucket, key: 'revenue' | 'google_ads') => b.days.reduce((s, d) => s + Number(salesByDay.get(d)?.[key] ?? 0), 0)
   const salesFocus = p.window_from < p.from ? text.day(p.from, today) : undefined
 
-  // Cifrele-cheie, față de tot atâtea zile chiar dinainte
+  // Cifrele-cheie, față de tot atâtea zile chiar dinainte, cu graficul cifrei alese
   const cpa = (k: Kpi) => (k.conversions > 0 ? k.cost / k.conversions : null)
   const partial = adsPeriod && adsPeriod.to < p.to ? t('reports.ads_until', { to: text.day(adsPeriod.to, today) }) : null
+  const money = (n: number) => f.money.format(n)
+  const tabs: MetricTab[] = ads ? [
+    { key: 'spend', label: t('reports.kpi_spend'), value: ads.total.cost, format: money, axisFormat: n => f.compact.format(n),
+      delta: change(ads.total.cost, ads.previous.cost), points: points(rows => totalOf(rows, 'cost')),
+      note: t('reports.kpi_clicks', { count: ads.total.clicks, value: f.int.format(ads.total.clicks) }) },
+    { key: 'value', label: t('reports.kpi_value'), value: ads.total.value, format: money, axisFormat: n => f.compact.format(n),
+      delta: change(ads.total.value, ads.previous.value), points: points(rows => totalOf(rows, 'value')),
+      note: t('reports.kpi_conversions_count', { count: Math.round(ads.total.conversions), value: f.num.format(ads.total.conversions) }) },
+    { key: 'roas', label: t('reports.kpi_roas'), value: ads.total.roas, format: n => f.num.format(n),
+      delta: change(ads.total.roas, ads.previous.roas),
+      points: points(rows => { const c = totalOf(rows, 'cost'); return c > 0 ? totalOf(rows, 'value') / c : null }), note: t('reports.kpi_roas_sub') },
+    { key: 'cpa', label: t('reports.kpi_cpa'), value: cpa(ads.total), format: money, axisFormat: n => f.compact.format(n),
+      delta: change(cpa(ads.total), cpa(ads.previous)),
+      points: points(rows => { const n = totalOf(rows, 'conversions'); return n > 0 ? totalOf(rows, 'cost') / n : null }), note: t('reports.kpi_cpa_sub') },
+  ] : []
 
   return (
     <div className="space-y-6">
@@ -180,20 +196,11 @@ export default function ReportsPage() {
         ) : (
           <>
             <FadeIn>
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-                <KpiCard label={t('reports.kpi_spend')} value={ads.total.cost} format={n => f.money.format(n)} series={spark(d => d.cost)} color="#a3a3a3"
-                  delta={change(ads.total.cost, ads.previous.cost)} good="up"
-                  footnote={t('reports.kpi_clicks', { count: ads.total.clicks, value: f.int.format(ads.total.clicks) })} />
-                <KpiCard label={t('reports.kpi_value')} value={ads.total.value} format={n => f.money.format(n)} series={spark(d => d.value)}
-                  delta={change(ads.total.value, ads.previous.value)}
-                  footnote={t('reports.kpi_conversions_count', { count: Math.round(ads.total.conversions), value: f.num.format(ads.total.conversions) })} />
-                <KpiCard label={t('reports.kpi_roas')} value={ads.total.roas} format={n => f.num.format(n)} series={spark(d => (d.cost > 0 ? d.value / d.cost : null))}
-                  delta={change(ads.total.roas, ads.previous.roas)}
-                  footnote={t('reports.kpi_roas_sub')} />
-                <KpiCard label={t('reports.kpi_cpa')} value={cpa(ads.total)} format={n => f.money.format(n)} color="#a3a3a3"
-                  delta={change(cpa(ads.total), cpa(ads.previous))} good="down"
-                  footnote={t('reports.kpi_cpa_sub')} />
-              </div>
+              {/* Cele patru cifre, ca taburi, și graficul cifrei alese, cu perioada dinainte punctată */}
+              {adsPeriod && (
+                <MetricTabs tabs={tabs} focus={adsFocus}
+                  caption={`${t(adsWeekly ? 'reports.weekly_title' : 'reports.daily_title')} · ${t('reports.daily_range', { from: text.day(adsPeriod.window_from, today), to: text.day(adsPeriod.to, today) })}${data.live_at ? ` · ${t('campaigns.st_updated', { ago: ago(data.live_at) })}` : ''}`} />
+              )}
               {adsPeriod && (
                 <p className="mt-2 text-[12px] leading-relaxed text-neutral-500">
                   {t('reports.compare_note', { period: periodLabel, count: adsPeriod.days })}{partial ? ` ${partial}` : ''}
@@ -206,21 +213,6 @@ export default function ReportsPage() {
               </p>
             )}
             {data.store_counted && <p className="-mt-2 text-[12px] leading-relaxed text-neutral-500">{t('common.store_counted_note')}</p>}
-
-            {/* Pe zile: valoarea vânzărilor față de cheltuială */}
-            {adsPeriod && (
-              <FadeIn delay={0.04}>
-                <Card>
-                  <CardHeader title={t(adsBuckets[0]?.unit === 'week' ? 'reports.weekly_title' : 'reports.daily_title')}
-                    description={`${t('reports.daily_range', { from: text.day(adsPeriod.window_from, today), to: text.day(adsPeriod.to, today) })}${data.live_at ? ` · ${t('campaigns.st_updated', { ago: ago(data.live_at) })}` : ''}`}
-                    action={<ChartLegend items={[{ label: t('reports.kpi_value'), className: 'bg-neutral-900' }, { label: t('reports.kpi_spend'), className: 'bg-neutral-400' }]} />} />
-                  <div className="px-3 pb-4 pt-4">
-                    <DualTrend data={adsPoints.map(d => ({ label: d.label, a: d.value, b: d.cost }))} names={{ a: t('reports.kpi_value'), b: t('reports.kpi_spend') }}
-                      format={n => f.money.format(n)} axisFormat={n => f.compact.format(n)} focus={adsFocus} />
-                  </div>
-                </Card>
-              </FadeIn>
-            )}
 
             {/* Campaniile */}
             <FadeIn delay={0.06}>
