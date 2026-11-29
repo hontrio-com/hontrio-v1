@@ -8,7 +8,6 @@
   "nav_broadcast": "Anunțuri",
   "layout_badge": "Admin",
   "load_error": "Nu am putut încărca datele. Reîncarcă pagina.",
-  "page_of": "Pagina {{page}} din {{total}}",
   "date": "Data",
   "status": "Status",
   "actions": "Acțiuni",

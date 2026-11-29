@@ -34,7 +34,7 @@
   "budget_invalid": "Invalid amount",
   "econ_aov": "Average order value",
   "econ_aov_prices": "Estimated average order",
-  "search_placeholder": "Search by name or variant",
+  "search_placeholder": "Search by name, variant, SKU or GTIN",
   "empty_included": "No product enters the campaign right now.",
   "empty_excluded": "All products enter the campaign.",
   "col_sales": "Sales (90 days)",

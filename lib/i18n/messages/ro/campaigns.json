@@ -35,7 +35,7 @@
   "budget_invalid": "Sumă invalidă",
   "econ_aov": "Valoarea medie a comenzii",
   "econ_aov_prices": "Comanda medie estimată",
-  "search_placeholder": "Caută după nume sau variantă",
+  "search_placeholder": "Caută după nume, variantă, SKU sau GTIN",
   "empty_included": "Niciun produs nu intră acum în campanie.",
   "empty_excluded": "Toate produsele intră în campanie.",
   "col_sales": "Vânzări în 90 de zile",

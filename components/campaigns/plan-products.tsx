@@ -1,7 +1,7 @@
 'use client'
 
-import { useEffect, useState } from 'react'
-import { ChevronLeft, ChevronRight, ImageIcon, Loader2, Search, X } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { ImageIcon, Loader2, Search, X } from 'lucide-react'
 import { useT } from '@/lib/i18n/context'
 import { cn } from '@/lib/utils'
 import { Card, CardHeader } from '@/components/app/surface'
@@ -10,6 +10,8 @@ import { Button } from '@/components/app/button'
 import { Input } from '@/components/app/input'
 import { Segmented } from '@/components/app/tabs'
 import { Table, Td, Th, Tr } from '@/components/app/table'
+import { Pagination } from '@/components/app/pagination'
+import { pageKey, prefetchPage, revealListTop, usePage } from '@/components/app/paged'
 import type { Formats } from '@/components/app/formats'
 import type { Plan, PlanOffer } from '@/lib/campaigns/plan'
 import type { AdsMode } from '@/lib/commerce/ads-data'
@@ -40,35 +42,27 @@ export function PlanProducts({ plan, groupNames, f, onChanged, onError, onOpenGr
   // Căutarea pleacă spre server după o scurtă pauză în scris, nu la fiecare literă
   const [q, setQ] = useState('')
   const [page, setPage] = useState(1)
+  // Începutul listei: după o pagină nouă, lista urcă la el
+  const topRef = useRef<HTMLDivElement>(null)
   const [busy, setBusy] = useState<Set<string>>(new Set())
-  const [result, setResult] = useState<{ key: string; total: number; offers: PlanOffer[] } | null>(null)
-  const [failedKey, setFailedKey] = useState<string | null>(null)
 
   useEffect(() => {
     const id = setTimeout(() => setQ(search.trim()), 300)
     return () => clearTimeout(id)
   }, [search])
 
-  // O pagină din fila aleasă, din baza de date (un catalog mare nu vine întreg). Planul reîncărcat (după o
-  // schimbare) e alt obiect: pagina se recitește
-  const key = JSON.stringify([tab, q, page])
-  useEffect(() => {
-    let alive = true
-    fetch('/api/campaigns/plan/offers', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ filter: tab, q, page, per_page: PER_PAGE }),
-    })
-      .then(r => { if (!r.ok) throw new Error(); return r.json() as Promise<{ total: number; offers: PlanOffer[] }> })
-      .then(d => { if (alive) { setResult({ key, total: d.total, offers: d.offers }); setFailedKey(null) } })
-      .catch(() => { if (alive) setFailedKey(key) })
-    return () => { alive = false }
-  }, [key, tab, q, page, plan])
+  // Planul reîncărcat (după o schimbare) e alt obiect: paginile lui se cer din nou, nu din memorie
+  const [seenPlan, setSeenPlan] = useState(plan)
+  const [version, setVersion] = useState(0)
+  if (seenPlan !== plan) { setSeenPlan(plan); setVersion(v => v + 1) }
 
-  const total = result?.total ?? 0
-  const pages = Math.max(1, Math.ceil(total / PER_PAGE))
-  const current = Math.min(page, pages)
-  const visible = result?.offers ?? []
-  const loading = !result && failedKey !== key
-  const pending = !!result && result.key !== key && failedKey !== key
+  // O pagină din fila aleasă, din baza de date (un catalog mare nu vine întreg); cea următoare se cere dinainte
+  const keyFor = (p: number) => pageKey('/api/campaigns/plan/offers', { filter: tab, q, page: p, per_page: PER_PAGE, v: version })
+  const { data, loading, pending, failed } = usePage<{ total: number; offers: PlanOffer[] }>(keyFor(page),
+    d => [page * PER_PAGE < d.total ? keyFor(page + 1) : null, page > 1 ? keyFor(page - 1) : null])
+
+  const total = data?.total ?? 0
+  const visible = data?.offers ?? []
 
   async function setMode(offer: PlanOffer, mode: AdsMode) {
     setBusy(s => new Set(s).add(offer.offer_id))
@@ -89,7 +83,7 @@ export function PlanProducts({ plan, groupNames, f, onChanged, onError, onOpenGr
   const countOf = (k: Tab) => (k === 'included' ? plan.counts.included : k === 'groups' ? plan.counts.in_groups : plan.counts.excluded)
 
   return (
-    <Card className="overflow-hidden">
+    <Card ref={topRef} className="scroll-mt-20 overflow-hidden lg:scroll-mt-6">
       <CardHeader title={t('campaigns.products_title')} description={t('campaigns.products_hint')} />
       <div className="flex flex-col gap-3 px-5 pb-4 pt-4 sm:flex-row sm:items-center sm:justify-between">
         <Segmented id="plan-products" value={tab} onChange={k => { setTab(k); setPage(1) }} items={tabs.map(k => ({
@@ -108,7 +102,7 @@ export function PlanProducts({ plan, groupNames, f, onChanged, onError, onOpenGr
       {loading ? (
         <p className="flex justify-center border-t border-neutral-100 py-14"><Loader2 className="size-5 animate-spin text-neutral-300" /></p>
       ) : visible.length === 0 ? (
-        <p className="border-t border-neutral-100 py-14 text-center text-[13px] text-neutral-400">{q ? t('catalog.no_results') : failedKey === key ? t('catalog.load_error') : t(`campaigns.empty_${tab}`)}</p>
+        <p className="border-t border-neutral-100 py-14 text-center text-[13px] text-neutral-400">{q ? t('catalog.no_results') : failed ? t('catalog.load_error') : t(`campaigns.empty_${tab}`)}</p>
       ) : (
         <Table className={cn('min-w-[760px] transition-opacity', pending && 'opacity-60')}>
           <thead>
@@ -196,15 +190,8 @@ export function PlanProducts({ plan, groupNames, f, onChanged, onError, onOpenGr
         </Table>
       )}
 
-      {pages > 1 && (
-        <div className="flex items-center justify-between gap-2 border-t border-neutral-100 px-5 py-3 text-[12px] text-neutral-500">
-          <span className="tabular-nums">{t('catalog.page_of', { from: f.int.format((current - 1) * PER_PAGE + 1), to: f.int.format(Math.min(current * PER_PAGE, total)), total: f.int.format(total) })}</span>
-          <div className="flex items-center gap-1">
-            <Button size="icon" variant="ghost" onClick={() => setPage(p => Math.max(1, p - 1))} disabled={current === 1} aria-label={t('catalog.prev')}><ChevronLeft /></Button>
-            <Button size="icon" variant="ghost" onClick={() => setPage(p => Math.min(pages, p + 1))} disabled={current === pages} aria-label={t('catalog.next')}><ChevronRight /></Button>
-          </div>
-        </div>
-      )}
+      <Pagination page={page} total={total} perPage={PER_PAGE} onChange={p => { setPage(p); revealListTop(topRef.current) }}
+        onPrefetch={p => { prefetchPage(keyFor(p)) }} className="border-t border-neutral-100 px-5 py-3" />
     </Card>
   )
 }

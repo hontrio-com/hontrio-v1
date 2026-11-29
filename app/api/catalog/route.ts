@@ -10,11 +10,12 @@ import { storeDisplayName } from '@/lib/commerce/platforms'
 import { likePattern } from '@/lib/campaigns/plan-store'
 
 // =============================================
-// GET /api/catalog?days=30|90|365&quick=all|out|google_issue&q=&sort=sales|revenue|price|name&page=1
+// GET /api/catalog?days=30|90|365&quick=all|out|google_issue&q=&sort=sales|revenue|price|name&page=1&per_page=48
 // O pagină din ofertele magazinului (commerce_offers), cu vânzările de pe site
 // din perioada aleasă și cifrele filtrelor rapide (pe tot magazinul). Filtrarea,
-// căutarea și ordinea se fac în baza de date (catalog_page, migrations/037): un
-// catalog de zeci de mii de oferte nu mai pleacă întreg spre pagină.
+// căutarea și ordinea se fac în baza de date (catalog_page, migrations/041,
+// citită din index): un catalog de zeci de mii de oferte nu pleacă întreg spre
+// pagină, iar orice pagină vine în câteva zeci de milisecunde.
 // `store.last_error` e un mesaj salvat ca cheie de traducere (translateStored).
 // =============================================
 
@@ -37,6 +38,8 @@ export async function GET(request: Request) {
   const quick = QUICKS.includes(params.get('quick') ?? '') ? params.get('quick')! : 'all'
   const sort = SORTS.includes(params.get('sort') ?? '') ? params.get('sort')! : 'sales'
   const page = Math.min(MAX_PAGINA, Math.max(1, Math.floor(Number(params.get('page')) || 1)))
+  // Grila de carduri cere 48 (se umple pe 2, 3 și 4 coloane); altfel 50
+  const perPage = Math.min(100, Math.max(12, Math.floor(Number(params.get('per_page')) || PE_PAGINA)))
 
   const supabase = createAdminClient()
   const { data: store, error: eStore } = await getActiveStore<{
@@ -48,7 +51,7 @@ export async function GET(request: Request) {
     logApiError(ROUTE, 500, 'Eroare la citirea magazinului', { userId, error: eStore.message })
     return NextResponse.json({ error: t('sync.store_read_failed') }, { status: 500 })
   }
-  const empty = { offers: [], total: 0, counts: { all: 0, out: 0, google_issue: 0 }, page: 1, per_page: PE_PAGINA, days }
+  const empty = { offers: [], total: 0, counts: { all: 0, out: 0, google_issue: 0 }, page: 1, per_page: perPage, days }
   if (!store) return NextResponse.json({ store: null, ...empty })
 
   // Doar platformele mutate pe modelul comun au oferte de arătat
@@ -73,7 +76,7 @@ export async function GET(request: Request) {
   const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString()
   const { data, error } = await supabase.rpc('catalog_page', {
     p_store_id: store.id, p_since: since, p_quick: quick, p_q: likePattern(params.get('q')), p_sort: sort,
-    p_offset: (page - 1) * PE_PAGINA, p_limit: PE_PAGINA,
+    p_offset: (page - 1) * perPage, p_limit: perPage,
   })
   if (error) {
     logApiError(ROUTE, 500, 'Eroare la citirea ofertelor', { userId, error: error.message })
@@ -86,7 +89,7 @@ export async function GET(request: Request) {
     store: storeOut,
     days,
     page,
-    per_page: PE_PAGINA,
+    per_page: perPage,
     total: n(res.total),
     counts: { all: n(res.counts?.all), out: n(res.counts?.out), google_issue: n(res.counts?.google_issue) },
     offers: (Array.isArray(res.rows) ? res.rows : []).map(o => {

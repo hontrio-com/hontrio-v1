@@ -40,5 +40,12 @@
   "store_counted_note": "Where Google counted fewer sales than your store, the sales and conversion figures use the store orders brought by Hontrio campaigns. Google doesn’t receive the conversion from visitors who refuse cookies.",
   "chart_now": "now",
   "chart_before": "before",
-  "chart_before_value": "before: {{value}}"
+  "chart_before_value": "before: {{value}}",
+  "pagination": "List pages",
+  "page_prev": "Previous page",
+  "page_next": "Next page",
+  "page_n": "Page {{page}}",
+  "page_range": "{{from}}–{{to}} of {{total}}",
+  "page_go": "Go to page",
+  "page_of_total": "of {{total}}"
 }

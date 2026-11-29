@@ -44,5 +44,12 @@
   "store_counted_note": "Unde Google a numărat mai puține vânzări decât magazinul, cifrele de vânzări și conversii iau comenzile din magazin aduse de campaniile Hontrio. Google nu primește conversia de la vizitatorii care refuză cookie-urile.",
   "chart_now": "acum",
   "chart_before": "înainte",
-  "chart_before_value": "înainte: {{value}}"
+  "chart_before_value": "înainte: {{value}}",
+  "pagination": "Paginile listei",
+  "page_prev": "Pagina anterioară",
+  "page_next": "Pagina următoare",
+  "page_n": "Pagina {{page}}",
+  "page_range": "{{from}}–{{to}} din {{total}}",
+  "page_go": "Mergi la pagina",
+  "page_of_total": "din {{total}}"
 }

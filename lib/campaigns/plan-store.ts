@@ -57,7 +57,8 @@ export function planWindows(now = Date.now()): { since90: string; since30: strin
 
 /** Căutarea, pentru ILIKE: fără caracterele speciale ale tiparului, cel mult 100 de caractere; null = fără căutare. */
 export function likePattern(q: unknown): string | null {
-  const text = typeof q === 'string' ? q.trim().slice(0, 100) : ''
+  // Fără caractere de control: în indexul de căutare (migrations/041) câmpurile sunt despărțite de \x01
+  const text = typeof q === 'string' ? q.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 100) : ''
   if (!text) return null
   return `%${text.replace(/[\\%_]/g, c => `\\${c}`)}%`
 }

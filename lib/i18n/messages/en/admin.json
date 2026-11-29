@@ -8,7 +8,6 @@
   "nav_broadcast": "Broadcast",
   "layout_badge": "Admin",
   "load_error": "Couldn't load the data. Please refresh the page.",
-  "page_of": "Page {{page}} of {{total}}",
   "date": "Date",
   "status": "Status",
   "actions": "Actions",

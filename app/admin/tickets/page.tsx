@@ -14,6 +14,7 @@ import { Input, Textarea } from '@/components/app/input'
 import { PageTabs, Segmented } from '@/components/app/tabs'
 import { Table, Td, Th, Tr } from '@/components/app/table'
 import { Pagination } from '@/components/app/pagination'
+import { forgetPages, pageKey, prefetchPage, revealListTop, usePage } from '@/components/app/paged'
 import { Callout, EmptyState, Skeleton } from '@/components/app/feedback'
 import { FadeIn } from '@/components/app/motion'
 import { useFormats } from '@/components/app/formats'
@@ -37,9 +38,18 @@ type Reply = {
   users: { name: string; email: string }
   attachments?: Attachment[]
 }
-type Page = { key: string; tickets: Ticket[]; pages: number; total: number; counts: Record<string, number> }
+/** Ce trimite GET /api/admin/tickets: o pagină, totalul cu filtrele alese și cifrele filelor. */
+type TicketsPage = { tickets?: Ticket[]; total?: number; total_pages?: number; status_counts?: Record<string, number> }
 
 const STATUSES = ['open', 'in_progress', 'resolved', 'closed']
+/** Ca în /api/admin/tickets. */
+const TICKETS_PER_PAGE = 20
+const ticketsKey = (status: string, search: string, page: number) => {
+  const params = new URLSearchParams({ page: String(page) })
+  if (status !== 'all') params.set('status', status)
+  if (search) params.set('search', search)
+  return pageKey(`/api/admin/tickets?${params}`)
+}
 const STATUS_TONE: Record<string, Tone> = { open: 'outline', in_progress: 'amber', resolved: 'green', closed: 'neutral' }
 const PRIORITY_TONE: Record<string, Tone> = { low: 'neutral', normal: 'neutral', high: 'amber', urgent: 'red' }
 const CATEGORY_ICON: Record<string, LucideIcon> = { general: HelpCircle, bug: Bug, feature: Lightbulb, billing: CreditCard, integration: Link2 }
@@ -54,27 +64,15 @@ export default function AdminTicketsPage() {
 
   const [status, setStatus] = useState('all')
   const [page, setPage] = useState(1)
+  // Începutul listei: după o pagină nouă, lista urcă la el
+  const listRef = useRef<HTMLDivElement>(null)
   const [searchInput, setSearchInput] = useState('')
   const search = useDebounced(searchInput, 400)
 
-  // O pagină de tichete, cu filtrele ei: cât nu vine pagina cerută, se încarcă
-  const key = JSON.stringify({ status, page, search })
-  const [list, setList] = useState<Page | null>(null)
-  const loading = list?.key !== key
-
-  useEffect(() => {
-    let alive = true
-    const params = new URLSearchParams({ page: String(page) })
-    if (status !== 'all') params.set('status', status)
-    if (search) params.set('search', search)
-    fetch(`/api/admin/tickets?${params}`)
-      .then(r => (r.ok ? r.json() : null))
-      .catch(() => null)
-      .then(d => {
-        if (alive) setList({ key, tickets: d?.tickets ?? [], pages: d?.total_pages ?? 0, total: d?.total ?? 0, counts: d?.status_counts ?? {} })
-      })
-    return () => { alive = false }
-  }, [key, page, status, search])
+  // O pagină de tichete, cu filtrele ei; cea următoare se cere dinainte, iar cele văzute rămân în memorie
+  const { data: listData, loading, pending, reload } = usePage<TicketsPage>(ticketsKey(status, search, page),
+    d => [page < (d.total_pages ?? 0) ? ticketsKey(status, search, page + 1) : null, page > 1 ? ticketsKey(status, search, page - 1) : null])
+  const list = listData ? { tickets: listData.tickets ?? [], total: listData.total ?? 0, counts: listData.status_counts ?? {} } : null
 
   const tickets = list?.tickets ?? []
   const counts = list?.counts ?? {}
@@ -92,13 +90,11 @@ export default function AdminTicketsPage() {
     if (replies.length > 0) bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [replies])
 
-  const setTicketStatus = (id: string, from: string, to: string) => {
+  // Tichetul deschis își schimbă statusul pe loc; lista (cu cifrele filelor) se recitește, ca la întoarcere să fie la zi
+  const setTicketStatus = (id: string, to: string) => {
     setSelected(s => (s?.id === id ? { ...s, status: to } : s))
-    setList(l => l && {
-      ...l,
-      tickets: l.tickets.map(x => (x.id === id ? { ...x, status: to } : x)),
-      counts: { ...l.counts, [from]: Math.max(0, (l.counts[from] ?? 0) - 1), [to]: (l.counts[to] ?? 0) + 1 },
-    })
+    forgetPages('/api/admin/tickets')
+    reload()
   }
 
   async function openTicket(ticket: Ticket) {
@@ -121,7 +117,7 @@ export default function AdminTicketsPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ status: next }),
       })
-      if (res.ok) setTicketStatus(selected.id, selected.status, next)
+      if (res.ok) setTicketStatus(selected.id, next)
     } catch {} finally { setUpdatingStatus(false) }
   }
 
@@ -141,7 +137,7 @@ export default function AdminTicketsPage() {
         setReplyText('')
         replyAtts.clear()
         // La primul răspuns, serverul trece tichetul „În lucru"
-        if (selected.status === 'open') setTicketStatus(selected.id, 'open', 'in_progress')
+        if (selected.status === 'open') setTicketStatus(selected.id, 'in_progress')
       } else {
         setSendError(data.error || t('admin.tickets_send_error'))
       }
@@ -254,14 +250,14 @@ export default function AdminTicketsPage() {
         )}
       </div>
 
-      <Card className="overflow-hidden">
-        {loading && !list ? (
+      <Card ref={listRef} className="scroll-mt-20 overflow-hidden lg:scroll-mt-6">
+        {loading ? (
           <div className="space-y-3 p-5">{[1, 2, 3, 4].map(i => <Skeleton key={i} className="h-10" />)}</div>
         ) : tickets.length === 0 ? (
           <EmptyState icon={<MessageSquare />} title={t('admin.tickets_empty')} description={search ? t('admin.tickets_empty_search', { query: search }) : undefined} />
         ) : (
           <>
-            <Table className={cn(loading && 'opacity-60')}>
+            <Table className={cn('transition-opacity', pending && 'opacity-60')}>
               <thead>
                 <tr>
                   <Th>{t('admin.tickets_col_subject')}</Th>
@@ -296,7 +292,8 @@ export default function AdminTicketsPage() {
                 })}
               </tbody>
             </Table>
-            <Pagination page={page} pages={list?.pages ?? 0} onChange={setPage} />
+            <Pagination page={page} total={list?.total ?? 0} perPage={TICKETS_PER_PAGE} onChange={p => { setPage(p); revealListTop(listRef.current) }}
+              onPrefetch={p => { prefetchPage(ticketsKey(status, search, p)) }} className="border-t border-neutral-100 px-5 py-3" />
           </>
         )}
       </Card>

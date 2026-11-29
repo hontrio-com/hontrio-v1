@@ -3,7 +3,7 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useT } from '@/lib/i18n/context'
 import {
-  ArrowLeft, ArrowRight, BadgePercent, CalendarRange, Check, ChevronLeft, ChevronRight, Coins, FolderTree, ImageIcon, Info,
+  ArrowLeft, ArrowRight, BadgePercent, CalendarRange, Check, Coins, FolderTree, ImageIcon, Info,
   ListChecks, Loader2, Rocket, Search, ShieldCheck, Sparkles, Tag, type LucideIcon,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
@@ -14,6 +14,9 @@ import { Callout } from '@/components/app/feedback'
 import { ChoiceCard, Input } from '@/components/app/input'
 import { Segmented } from '@/components/app/tabs'
 import { NumberTicker } from '@/components/app/motion'
+import { Pagination } from '@/components/app/pagination'
+import { pageKey, prefetchPage, revealListTop, usePage } from '@/components/app/paged'
+import { useDebounced } from '@/components/app/time'
 import type { Plan, PlanOffer } from '@/lib/campaigns/plan'
 import {
   accountBlockers, canRun, EMPTY_RULES, EMPTY_TOTALS, GROUP_TYPES, groupPlanFromTotals, isEmptyRules, matchesFilters, otherBudgetsFor, precedingGroupIds,
@@ -547,6 +550,8 @@ function ProductsStep({ plan, rules, setRules, active, toggleFilter, groupId, pr
   const [scope, setScope] = useState<'group' | 'all'>('group')
   const [search, setSearch] = useState('')
   const [page, setPage] = useState(1)
+  // Începutul listei: după o pagină nouă, panoul urcă la el
+  const listRef = useRef<HTMLElement>(null)
 
   // Ce se poate alege, din tot catalogul (cifrele planului: pagina nu primește lista ofertelor)
   const { categories, brands, on_sale: onSale } = plan.summary.facets
@@ -554,26 +559,16 @@ function ProductsStep({ plan, rules, setRules, active, toggleFilter, groupId, pr
   // Fără filtre (doar produse alese de mână) lista arată tot catalogul
   const forcedAll = active.size === 0 || (active.size === 1 && active.has('manual') && !rules.include.length)
   const shownScope = forcedAll ? 'all' : scope
-  // O pagină din produse, din baza de date: ale grupei (cu regulile de acum) sau tot catalogul
-  const listKey = JSON.stringify({ filter: shownScope === 'all' ? 'all' : 'group', rules, group: groupId, preceding, q: search.trim(), page, per_page: PER_PAGE })
-  const [list, setList] = useState<{ key: string; total: number; offers: PageOffer[] } | null>(null)
-  const [listFailed, setListFailed] = useState<string | null>(null)
-  useEffect(() => {
-    let alive = true
-    const id = setTimeout(() => {
-      fetch('/api/campaigns/plan/offers', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: listKey })
-        .then(r => { if (!r.ok) throw new Error(); return r.json() as Promise<{ total: number; offers: PageOffer[] }> })
-        .then(d => { if (alive) { setList({ key: listKey, total: d.total, offers: d.offers }); setListFailed(null) } })
-        .catch(() => { if (alive) setListFailed(listKey) })
-    }, 250)
-    return () => { alive = false; clearTimeout(id) }
-  }, [listKey])
+  // O pagină din produse, din baza de date: ale grupei (cu regulile de acum) sau tot catalogul. Regulile și căutarea
+  // se schimbă des (prețuri tastate, bife): cererea pleacă după o scurtă pauză, iar o listă nouă începe de la prima pagină
+  const filterKey = useDebounced(JSON.stringify({ filter: shownScope === 'all' ? 'all' : 'group', rules, group: groupId, preceding, q: search.trim() }), 250)
+  const [seenFilter, setSeenFilter] = useState(filterKey)
+  if (seenFilter !== filterKey) { setSeenFilter(filterKey); setPage(1) }
+  const keyFor = (p: number) => pageKey('/api/campaigns/plan/offers', { ...JSON.parse(filterKey), page: p, per_page: PER_PAGE })
+  const { data: list, loading: listLoading, pending: listPending, failed: listFailed } = usePage<{ total: number; offers: PageOffer[] }>(
+    keyFor(page), d => [page * PER_PAGE < d.total ? keyFor(page + 1) : null, page > 1 ? keyFor(page - 1) : null])
   const total = list?.total ?? 0
-  const pages = Math.max(1, Math.ceil(total / PER_PAGE))
-  const current = Math.min(page, pages)
   const visible = list?.offers ?? []
-  const listLoading = !list && listFailed !== listKey
-  const listPending = !!list && list.key !== listKey && listFailed !== listKey
   const pick = (key: 'categories' | 'brands', value: string) => setRules(r => {
     const set = new Set(r[key])
     if (set.has(value)) set.delete(value)
@@ -642,17 +637,17 @@ function ProductsStep({ plan, rules, setRules, active, toggleFilter, groupId, pr
       {active.has('manual') && <FilterBox icon={ListChecks} title={t('campaigns.g_filter_manual')} hint={t('campaigns.g_manual_hint', { count: rules.include.length })} />}
 
       {/* Ce prinde campania acum */}
-      <section className="overflow-hidden rounded-xl border border-neutral-200/80 bg-white">
+      <section ref={listRef} className="scroll-mt-4 overflow-hidden rounded-xl border border-neutral-200/80 bg-white">
         <div className="flex flex-col gap-3 border-b border-neutral-100 bg-neutral-50/50 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
           {forcedAll ? (
             <p className="text-[13px] font-medium text-neutral-700">{t('campaigns.g_scope_all', { count: f.int.format(plan.summary.offers) })}</p>
           ) : (
-            <Segmented id="group-scope" size="sm" value={shownScope} onChange={k => { setScope(k); setPage(1) }} items={(['group', 'all'] as const).map(k => ({
+            <Segmented id="group-scope" size="sm" value={shownScope} onChange={setScope} items={(['group', 'all'] as const).map(k => ({
               value: k, label: t(`campaigns.g_scope_${k}`, { count: f.int.format(k === 'group' ? preview.counts.members : plan.summary.offers) }),
             }))} />
           )}
           <Input icon={<Search />} wrapperClassName="sm:w-64" className="h-8" value={search} placeholder={t('campaigns.search_placeholder')}
-            onChange={e => { setSearch(e.target.value); setPage(1) }} />
+            onChange={e => setSearch(e.target.value)} />
         </div>
 
         {/* Pe ecrane mici rezumatul de alături nu încape: cifrele lui, aici */}
@@ -683,7 +678,7 @@ function ProductsStep({ plan, rules, setRules, active, toggleFilter, groupId, pr
         {listLoading ? (
           <p className="flex justify-center px-6 py-12"><Loader2 className="size-5 animate-spin text-neutral-300" /></p>
         ) : visible.length === 0 ? (
-          <p className="px-6 py-12 text-center text-[13px] text-neutral-400">{listFailed === listKey ? t('catalog.load_error') : search ? t('catalog.no_results') : t('campaigns.g_list_empty')}</p>
+          <p className="px-6 py-12 text-center text-[13px] text-neutral-400">{listFailed ? t('catalog.load_error') : search ? t('catalog.no_results') : t('campaigns.g_list_empty')}</p>
         ) : (
           <ul className={cn('divide-y divide-neutral-100 transition-opacity', listPending && 'opacity-60')}>
             {visible.map(o => {
@@ -731,15 +726,8 @@ function ProductsStep({ plan, rules, setRules, active, toggleFilter, groupId, pr
             })}
           </ul>
         )}
-        {pages > 1 && (
-          <div className="flex items-center justify-between gap-2 border-t border-neutral-100 px-4 py-2.5 text-[12px] text-neutral-500">
-            <span className="tabular-nums">{t('catalog.page_of', { from: f.int.format((current - 1) * PER_PAGE + 1), to: f.int.format(Math.min(current * PER_PAGE, total)), total: f.int.format(total) })}</span>
-            <div className="flex items-center gap-1">
-              <Button size="icon" variant="ghost" onClick={() => setPage(p => Math.max(1, p - 1))} disabled={current === 1} aria-label={t('catalog.prev')}><ChevronLeft /></Button>
-              <Button size="icon" variant="ghost" onClick={() => setPage(p => Math.min(pages, p + 1))} disabled={current === pages} aria-label={t('catalog.next')}><ChevronRight /></Button>
-            </div>
-          </div>
-        )}
+        <Pagination page={page} total={total} perPage={PER_PAGE} onChange={p => { setPage(p); revealListTop(listRef.current) }}
+          onPrefetch={p => { prefetchPage(keyFor(p)) }} className="border-t border-neutral-100 px-4 py-3" />
       </section>
     </div>
   )

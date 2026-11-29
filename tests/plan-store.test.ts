@@ -73,6 +73,9 @@ test('căutarea pentru ILIKE: fără caracterele tiparului, scurtată, goală = 
   assert.equal(likePattern(undefined), null)
   assert.equal(likePattern(42), null)
   assert.equal(likePattern('x'.repeat(300))!.length, 102)
+  // Separatorul câmpurilor din indexul de căutare (\x01) nu poate apărea în text
+  assert.equal(likePattern('bocanci\u0001s3\t'), '%bocanci s3%')
+  assert.equal(likePattern('\u0001\u0002'), null)
 })
 
 test('rândul din baza de date, ca oferta din plan: motivul, reducerea și cifrele Google ca în buildPlan', () => {

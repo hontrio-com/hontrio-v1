@@ -433,13 +433,21 @@ Toate au RLS pornit și le citește doar serverul, ca `commerce_*`.
   de 42.000 de oferte (eSAFE.ro) făcea 21 MB, peste limita de 4,5 MB a funcțiilor Vercel. Cifrele
   paginilor sunt în `plan.summary` (câte oferte pe fiecare motiv, categoriile, brandurile, prețurile).
 - `POST /api/campaigns/plan/offers`: o pagină din produsele planului (fila din Campanii, sau produsele
-  grupei în lucru), din SQL (`plan_offer_page`, migrarea 037). Fiecare socotire a planului scrie lângă
-  ofertă motivul, grupa și ID-ul din Merchant Center (`plan_reason`, `plan_group`, `plan_item_id`, doar
-  schimbările), deci paginile nu socotesc planul din nou.
+  grupei în lucru), din SQL (`plan_offer_page`, migrarea 037, rescrisă în 041). Fiecare socotire a planului
+  scrie lângă ofertă motivul, grupa și ID-ul din Merchant Center (`plan_reason`, `plan_group`, `plan_item_id`,
+  doar schimbările), deci paginile nu socotesc planul din nou. Ordinea: încasările din 90 de zile, prețul,
+  numele; căutarea găsește și după SKU, GTIN și ID.
 - `POST /api/campaigns/groups/preview`: totalurile grupei în lucru, din SQL (`plan_group_preview`); pagina
   socotește din ele planul grupei cu aceeași funcție ca serverul (`groupPlanFromTotals`). Regulile din SQL
   sunt cele din `lib/campaigns/groups.ts` (verificate pe magazine reale, migrarea 037).
-- `GET /api/catalog`: pagina Produse, pe pagini, cu filtrele, căutarea și ordinea în SQL (`catalog_page`).
+- `GET /api/catalog`: pagina Produse, pe pagini (`per_page`, implicit 50; grila cere 48), cu filtrele, căutarea
+  și ordinea în SQL (`catalog_page`).
+- Listele pe pagini (Produse, produsele planului, editorul grupei, tichetele) se citesc din index (migrarea 041):
+  ordinea după nume și după preț stă în două indexuri cu coloanele filtrelor, iar căutarea într-un index de
+  trigrame (pg_trgm) pe câmpurile ofertei lipite cu ``. La 44.000 de oferte, o pagină vine în 10–45 ms.
+  În browser (`components/app/paged.ts`), paginile văzute rămân în memorie zece minute, următoarea și cea
+  dinainte se cer dinainte, iar cea peste care trece mouse-ul pornește înainte de clic; paginația
+  (`components/app/pagination.tsx`) are numerele paginilor și „Mergi la pagina”.
 - `PATCH /api/campaigns/plan`: bugetul, modul, bugetul maxim și tipul campaniei principale (`campaign_type`: `auto` sau `performance_max`, §2).
 - `POST /api/campaigns/audit`: rulează auditul acum.
 - `POST /api/campaigns/launch`: lansează tipul din plan (treapta sau Performance Max ales de om; sau campania unei grupe, cu `group_id`), cu alegerea pentru campaniile existente și confirmarea declarației UE.
