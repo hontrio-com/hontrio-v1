@@ -58,7 +58,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
 
   const user = { name: session?.user?.name || t('settings.default_user'), email: session?.user?.email || '' }
   const sidebar = (layoutId: string, onNavigate: () => void, onClose?: () => void) => (
-    <AdminSidebar pathname={pathname} user={user} layoutId={layoutId} onNavigate={onNavigate} onClose={onClose} counts={counts}
+    <AdminSidebar pathname={pathname} user={user} layoutId={layoutId} onNavigate={onNavigate} onClose={onClose} counts={counts} role={session?.user?.adminRole}
       onSearch={() => { setMobileOpen(false); setSearchOpen(true) }} />
   )
 

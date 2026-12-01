@@ -12,6 +12,7 @@ export const AUDIT_ACTIONS = [
   'billing_start', 'billing_stop', 'billing_unsuspend', 'billing_exclude', 'billing_retry', 'billing_resolve',
   'ticket_update', 'ticket_reply', 'ticket_note', 'saved_reply_add', 'saved_reply_delete',
   'store_sync', 'autopilot_run', 'mfa_enable', 'mfa_recovery_used', 'email_status_check',
+  'error_resolve', 'error_reopen', 'flag_create', 'flag_update', 'flag_delete',
 ] as const
 
 export type AuditAction = typeof AUDIT_ACTIONS[number]

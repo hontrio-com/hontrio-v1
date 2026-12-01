@@ -7,6 +7,7 @@ import { createT, type TFunction } from '@/lib/i18n/translate'
 import { blockedWhileImpersonating, impersonationBlockedMessage } from '@/lib/auth/impersonation-rules'
 import { TERMS_VERSION } from '@/lib/auth/validation'
 import { ADMIN_MFA_COOKIE, mfaCookieValid, mfaRequiredMessage } from '@/lib/auth/admin-mfa'
+import { canAccess, isAdminRole } from '@/lib/admin/permissions'
 
 // ─── Hostname detection ──────────────────────────────────────────────────────
 // hontrio.com (no subdomain) → landing/marketing pages
@@ -179,6 +180,12 @@ export async function proxy(request: NextRequest) {
       const verify = new URL('/admin/mfa', request.url)
       verify.searchParams.set('next', `${pathname}${request.nextUrl.search}`)
       return NextResponse.redirect(verify)
+    }
+    // Rolul în echipă (lib/admin/permissions.ts); sesiunile de dinainte de roluri sunt ale proprietarului
+    const adminRole = isAdminRole(token.adminRole) ? token.adminRole : 'owner'
+    if (!mfaRoute && !canAccess(adminRole, pathname)) {
+      if (pathname.startsWith('/api/')) return forbidden(request)
+      return NextResponse.redirect(new URL('/admin/stats', request.url))
     }
   }
 

@@ -55,9 +55,28 @@ async function request<T>(
     body: init.body ? JSON.stringify(init.body) : undefined,
     signal: AbortSignal.timeout(30000),
   })
+  await countUsage(path, init.body, !res.ok)
   const data = await res.json().catch(() => ({}))
   if (!res.ok) throw parseError(res.status, data)
   return data as T
+}
+
+/**
+ * Cererile și operațiile către Google Ads API, pe zi (api_usage), față de limita zilnică a accesului Basic:
+ * o căutare este o operație, iar o modificare are câte o operație pentru fiecare schimbare din ea. Ziua este
+ * cea din Pacific, ca a limitei. Un contor care nu se poate scrie nu oprește cererea.
+ */
+async function countUsage(path: string, body: unknown, failed: boolean): Promise<void> {
+  try {
+    const kind = path.endsWith(':mutate') ? 'mutate' : path.endsWith(':search') ? 'search' : 'other'
+    const operations = kind === 'mutate' ? ((body as { mutateOperations?: unknown[] } | undefined)?.mutateOperations?.length ?? 1) : 1
+    const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles' }).format(new Date())
+    // Importul aici: modulul se folosește și din pagini, iar clientul bazei de date rămâne doar pe server
+    const { createAdminClient } = await import('@/lib/supabase/admin')
+    await createAdminClient().rpc('api_usage_bump', { p_day: day, p_kind: kind, p_operations: operations, p_error: failed })
+  } catch {
+    // contorul nu oprește cererea
+  }
 }
 
 type ApiErrorBody = {

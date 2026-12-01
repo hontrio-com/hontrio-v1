@@ -19,7 +19,7 @@ export type Severity = 'critical' | 'warning' | 'info'
 export type AttentionKind =
   | 'pilot_paused_all' | 'store_revoked' | 'store_unreachable' | 'store_stale' | 'google_revoked' | 'google_error'
   | 'no_ads_account' | 'no_merchant' | 'pilot_error' | 'invoice_overdue' | 'billing_suspended'
-  | 'ticket_waiting' | 'account_suspended' | 'account_pilot_paused' | 'no_store'
+  | 'ticket_waiting' | 'account_suspended' | 'account_pilot_paused' | 'no_store' | 'app_error'
 
 export type AttentionItem = {
   /** Unic și stabil (alertele țin minte ce au trimis după el). */
@@ -44,13 +44,16 @@ const DAY = 24 * HOUR
 const RANK: Record<Severity, number> = { critical: 0, warning: 1, info: 2 }
 
 export async function attentionItems(supabase: Supabase, nowMs: number = Date.now()): Promise<AttentionItem[]> {
-  const [pause, usersRes, storesRes, connRes, ticketsRes, overdueRes] = await Promise.all([
+  const [pause, usersRes, storesRes, connRes, ticketsRes, overdueRes, errorsRes] = await Promise.all([
     globalPilotPause(supabase),
     supabase.from('users').select('id, email, name, role, created_at, email_verified_at, suspended_at, suspended_reason, autopilot_paused_at, autopilot_paused_reason'),
     supabase.from('stores').select('id, user_id, platform, store_name, store_url, connection_status, last_sync_at, last_error, sync_failures, google_ads_customer_id, merchant_center_id, ads_sync_error, ads_synced_at, billing_suspended_at, created_at'),
     supabase.from('google_connections').select('user_id, status, last_error, updated_at'),
     supabase.from('tickets').select('id, user_id, subject, created_at').eq('status', 'open'),
     supabase.from('billing_statements').select('id, user_id, store_name, period, due_date').eq('status', 'invoiced').lt('due_date', todayRo()),
+    // Erorile serverului încă nerezolvate, apărute în ultima zi (cele mai dese, cel mult 10)
+    supabase.from('error_events').select('fingerprint, route, message, count, last_seen_at').is('resolved_at', null)
+      .gte('last_seen_at', new Date(nowMs - DAY).toISOString()).order('count', { ascending: false }).limit(10),
   ])
   for (const res of [usersRes, storesRes, connRes, ticketsRes, overdueRes]) if (res.error) throw new Error(res.error.message)
 
@@ -125,6 +128,11 @@ export async function attentionItems(supabase: Supabase, nowMs: number = Date.no
     else if (u.role !== 'admin' && u.email_verified_at && !withStore.has(uid) && nowMs - Date.parse(String(u.created_at)) > 3 * DAY) {
       items.push({ key: `no_store:${uid}`, severity: 'info', kind: 'no_store', user_id: uid, user_label: label(uid), since: u.created_at as string | null, href: account(uid) })
     }
+  }
+
+  for (const e of errorsRes.data ?? []) {
+    items.push({ key: `app_error:${e.fingerprint}`, severity: 'warning', kind: 'app_error', user_id: null, user_label: null,
+      store_label: String(e.route), since: e.last_seen_at as string | null, detail: String(e.message), count: Number(e.count), href: '/admin/errors' })
   }
 
   return items.sort((a, b) => RANK[a.severity] - RANK[b.severity] || (Date.parse(a.since ?? '') || 0) - (Date.parse(b.since ?? '') || 0))

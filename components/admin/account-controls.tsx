@@ -10,6 +10,7 @@ import { Button } from '@/components/app/button'
 import { Textarea } from '@/components/app/input'
 import { ConfirmDialog } from '@/components/app/dialog'
 import type { AccountDetail } from '@/lib/admin/accounts'
+import { canAccountAction, type AdminRole } from '@/lib/admin/permissions'
 
 // =============================================
 // Controlul unui cont, în pagina lui: pilotul oprit doar aici, suspendarea
@@ -32,7 +33,7 @@ export async function accountAction(userId: string, body: Record<string, unknown
   }
 }
 
-export function AccountControls({ data, self, onChanged }: { data: AccountDetail; self: boolean; onChanged: () => void }) {
+export function AccountControls({ data, self, onChanged, role }: { data: AccountDetail; self: boolean; onChanged: () => void; role: AdminRole }) {
   const { t, intlLocale } = useT()
   const u = data.user
   const [open, setOpen] = useState<Action | null>(null)
@@ -53,6 +54,9 @@ export function AccountControls({ data, self, onChanged }: { data: AccountDetail
   }
 
   const ask = (action: Action) => { setReason(''); setOpen(action) }
+  const can = (action: Action) => canAccountAction(role, action)
+  // Financiarul doar citește: fără nimic de făcut aici
+  if (!(['pause_autopilot', 'suspend', 'revoke_sessions', 'send_password_reset'] as Action[]).some(can)) return null
 
   return (
     <Card>
@@ -71,9 +75,9 @@ export function AccountControls({ data, self, onChanged }: { data: AccountDetail
                 : t('admin.acc_pilot_hint')}
             </p>
           </div>
-          {u.autopilot_paused_at
+          {can('pause_autopilot') && (u.autopilot_paused_at
             ? <Button onClick={() => ask('resume_autopilot')}><Play />{t('admin.acc_pilot_resume')}</Button>
-            : <Button variant="danger" onClick={() => ask('pause_autopilot')}><Pause />{t('admin.acc_pilot_pause')}</Button>}
+            : <Button variant="danger" onClick={() => ask('pause_autopilot')}><Pause />{t('admin.acc_pilot_pause')}</Button>)}
         </div>
 
         {/* Suspendarea: contul nu mai intră, nimic nu se șterge */}
@@ -89,13 +93,13 @@ export function AccountControls({ data, self, onChanged }: { data: AccountDetail
                 : protectedAccount ? t('admin.acc_suspend_refused_admin') : t('admin.acc_suspend_hint')}
             </p>
           </div>
-          {u.suspended_at
+          {can('suspend') && (u.suspended_at
             ? <Button onClick={() => ask('unsuspend')}><ShieldCheck />{t('admin.acc_unsuspend')}</Button>
-            : <Button variant="danger" disabled={protectedAccount} onClick={() => ask('suspend')}><Ban />{t('admin.acc_suspend')}</Button>}
+            : <Button variant="danger" disabled={protectedAccount} onClick={() => ask('suspend')}><Ban />{t('admin.acc_suspend')}</Button>)}
         </div>
 
         {/* Ajutorul de cont */}
-        <div className="py-3.5">
+        {can('revoke_sessions') && <div className="py-3.5">
           <p className="text-[13px] font-medium text-neutral-900">{t('admin.acc_support_title')}</p>
           <p className="mt-0.5 text-[12px] leading-relaxed text-neutral-500">{t('admin.acc_support_hint')}</p>
           <div className="mt-3 flex flex-wrap gap-2">
@@ -103,7 +107,7 @@ export function AccountControls({ data, self, onChanged }: { data: AccountDetail
             {!u.email_verified_at && <Button size="sm" onClick={() => ask('resend_verification')}><MailCheck />{t('admin.acc_resend_verification')}</Button>}
             <Button size="sm" onClick={() => ask('send_password_reset')}><KeyRound />{t('admin.acc_send_reset')}</Button>
           </div>
-        </div>
+        </div>}
       </div>
 
       <ConfirmDialog open={!!open} onOpenChange={o => { if (!o && !busy) setOpen(null) }}

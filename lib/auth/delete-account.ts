@@ -86,8 +86,14 @@ async function removeFiles(supabase: Supabase, userId: string): Promise<boolean>
   return true
 }
 
-export async function deleteAccount(userId: string): Promise<DeleteResult> {
+export async function deleteAccount(userId: string, by: 'self' | 'admin' = 'self'): Promise<DeleteResult> {
   const supabase = createAdminClient()
+  // Ce rămâne după ștergere, fără nimic personal: cât a stat contul și cât de departe ajunsese (conturile pierdute)
+  const [{ data: owner }, { data: ownStores }, { count: campaignsCount }] = await Promise.all([
+    supabase.from('users').select('created_at').eq('id', userId).maybeSingle(),
+    supabase.from('stores').select('platform').eq('user_id', userId),
+    supabase.from('ad_campaigns').select('id', { count: 'exact', head: true }).eq('user_id', userId).not('google_campaign_id', 'is', null),
+  ])
 
   await removeHontrioCampaigns(supabase, userId, { reason: 'account_deleted' })
   await revokeAccess(supabase, userId)
@@ -106,5 +112,12 @@ export async function deleteAccount(userId: string): Promise<DeleteResult> {
     logError('account/delete', 'Contul n-a putut fi șters din Supabase Auth', { userId, error: eAuth.message })
     return { ok: false, step: 'auth' }
   }
+  await supabase.from('account_deletions').insert({
+    deleted_by: by,
+    lifetime_days: owner?.created_at ? Math.floor((Date.now() - Date.parse(String(owner.created_at))) / 86_400_000) : null,
+    had_store: !!ownStores?.length,
+    had_campaigns: (campaignsCount ?? 0) > 0,
+    platform: (ownStores?.[0]?.platform as string | undefined) ?? null,
+  })
   return { ok: true }
 }

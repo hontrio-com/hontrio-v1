@@ -5,6 +5,7 @@ import { ArrowLeft, Search, X } from 'lucide-react'
 import { useT } from '@/lib/i18n/context'
 import { NavLink } from '@/components/app/shell/sidebar'
 import { ADMIN_NAV, activeAdminItem } from '@/components/app/shell/admin-nav'
+import { canAccess, type AdminRole } from '@/lib/admin/permissions'
 
 // =============================================
 // Meniul panoului de administrare: același aspect ca meniul platformei
@@ -14,9 +15,11 @@ import { ADMIN_NAV, activeAdminItem } from '@/components/app/shell/admin-nav'
 /** Numerele din meniu: ce necesită atenție și tichetele fără răspuns (GET /api/admin/counts). */
 export type AdminCounts = { attention: number; tickets: number; pilot_paused: boolean }
 
-export function AdminSidebar({ pathname, user, layoutId, onNavigate, onSearch, onClose, counts }: {
+export function AdminSidebar({ pathname, user, layoutId, onNavigate, onSearch, onClose, counts, role }: {
   pathname: string
   counts?: AdminCounts | null
+  /** Rolul în echipă: meniul arată doar paginile lui. */
+  role?: AdminRole | null
   user: { name: string; email: string }
   layoutId: string
   onNavigate: () => void
@@ -56,7 +59,7 @@ export function AdminSidebar({ pathname, user, layoutId, onNavigate, onSearch, o
       </button>
 
       <nav className="mt-6 flex flex-1 flex-col gap-6 overflow-y-auto [scrollbar-width:none]">
-        {ADMIN_NAV.map(g => (
+        {ADMIN_NAV.map(g => ({ ...g, items: g.items.filter(i => canAccess(role ?? 'owner', i.href)) })).filter(g => g.items.length).map(g => (
           <div key={g.label}>
             <div className="mb-2 px-3 text-[11px] font-semibold uppercase tracking-[0.12em] text-neutral-400">{t(g.label)}</div>
             <div className="flex flex-col gap-0.5">

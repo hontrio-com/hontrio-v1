@@ -1,5 +1,5 @@
 import {
-  Activity, BarChart3, BellRing, Mail, MessageSquare, Receipt, ScrollText, Send, TrendingUp, Users, Wifi,
+  Activity, BarChart3, BellRing, Bug, Gauge, Mail, MessageSquare, Receipt, ScrollText, Send, ToggleRight, TrendingUp, Users, Wifi,
 } from 'lucide-react'
 import type { NavItem } from '@/components/app/shell/nav'
 
@@ -32,6 +32,9 @@ export const ADMIN_NAV: { label: string; items: NavItem[] }[] = [
       { label: 'admin.nav_audit', href: '/admin/audit', icon: ScrollText },
       { label: 'admin.nav_emails', href: '/admin/emails', icon: Mail },
       { label: 'admin.nav_health', href: '/admin/health', icon: Wifi },
+      { label: 'admin.nav_errors', href: '/admin/errors', icon: Bug },
+      { label: 'admin.nav_costs', href: '/admin/costs', icon: Gauge },
+      { label: 'admin.nav_flags', href: '/admin/flags', icon: ToggleRight },
     ],
   },
 ]

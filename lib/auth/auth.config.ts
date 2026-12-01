@@ -9,7 +9,8 @@ import { logError, logWarn } from '@/lib/logger'
 import { bumpSessionVersion } from './account'
 import { verifyPassword } from './password'
 import { checkName } from './validation'
-import { defaultName, profileToken, PROFILE_COLUMNS, type Profile } from './session-token'
+import { adminRoleOf, defaultName, profileToken, PROFILE_COLUMNS, type Profile } from './session-token'
+import { todayRo } from '@/lib/billing/schedule'
 
 if (!process.env.NEXTAUTH_SECRET) {
   throw new Error('NEXTAUTH_SECRET environment variable is not set');
@@ -62,6 +63,17 @@ export async function adminTokenBack(supabase: Supabase, token: JWT, endedBy: 'a
   const profile = data as Profile | null
   if (error || !profile || profile.role !== 'admin' || !profile.email_verified_at) return signedOut()
   return { ...profileToken(profile, admin.provider || 'credentials', now), seenAt: now }
+}
+
+/**
+ * O zi de folosire a platformei (user_active_days), cel mult o scriere pe cont pe zi: utilizatorii activi
+ * și retenția pe cohorte din panoul de administrare. Administratorul din contul clientului nu contează.
+ */
+async function markActiveDay(supabase: Supabase, token: JWT): Promise<void> {
+  const day = todayRo()
+  if (token.activeDay === day || !token.id) return
+  const { error } = await supabase.from('user_active_days').upsert({ user_id: token.id, day }, { onConflict: 'user_id,day', ignoreDuplicates: true })
+  if (!error) token.activeDay = day
 }
 
 /** Profilul contului; dacă lipsește (cont Supabase fără rând în users), se face unul, neconfirmat. */
@@ -205,6 +217,7 @@ export const authOptions: NextAuthOptions = {
         const now = Date.now()
         Object.assign(token, profileToken(profile, account?.provider ?? 'credentials', now), { seenAt: now })
         await supabase.from('users').update({ last_seen_at: new Date(now).toISOString() }).eq('id', profile.id)
+        await markActiveDay(supabase, token)
         return token
       }
 
@@ -217,7 +230,7 @@ export const authOptions: NextAuthOptions = {
       const elapsed = Date.now() - (Number(token.refreshedAt) || 0)
       if (trigger === 'update' || elapsed > REFRESH_MS) {
         const { data, error } = await supabase.from('users')
-          .select('name, role, onboarding_completed, ui_locale, session_version, email_verified_at, terms_accepted_at, terms_version, suspended_at')
+          .select('name, role, onboarding_completed, ui_locale, session_version, email_verified_at, terms_accepted_at, terms_version, suspended_at, admin_role')
           .eq('id', token.id)
           .maybeSingle()
         // Baza nu răspunde: sesiunea rămâne cum e (o pană nu scoate pe toată lumea din cont)
@@ -231,6 +244,7 @@ export const authOptions: NextAuthOptions = {
         }
         token.name = profile.name || defaultName(profile.ui_locale)
         token.role = profile.role === 'admin' ? 'admin' : 'user'
+        token.adminRole = adminRoleOf(profile.role, profile.admin_role)
         token.onboardingCompleted = !!profile.onboarding_completed
         token.termsAccepted = !!profile.terms_accepted_at
         token.termsVersion = profile.terms_version ?? null
@@ -241,6 +255,7 @@ export const authOptions: NextAuthOptions = {
           await supabase.from('users').update({ last_seen_at: new Date().toISOString() }).eq('id', token.id)
           token.seenAt = Date.now()
         }
+        if (!token.impersonator) await markActiveDay(supabase, token)
       }
       return token
     },
@@ -252,6 +267,7 @@ export const authOptions: NextAuthOptions = {
         session.user.name = (token.name as string) || defaultName(token.locale)
         session.user.id = token.id
         session.user.role = token.role
+        session.user.adminRole = token.adminRole ?? (token.role === 'admin' ? 'owner' : null)
         ;(session.user as { onboardingCompleted?: unknown }).onboardingCompleted = token.onboardingCompleted
         ;(session.user as { locale?: unknown }).locale = token.locale ?? null
         ;(session.user as { termsVersion?: unknown }).termsVersion = token.termsVersion ?? null

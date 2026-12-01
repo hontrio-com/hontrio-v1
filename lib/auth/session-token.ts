@@ -10,7 +10,7 @@ import { createT } from '@/lib/i18n/translate'
 // =============================================
 
 /** Ce citim din users pentru sesiune. */
-export const PROFILE_COLUMNS = 'id, email, name, role, onboarding_completed, ui_locale, session_version, email_verified_at, terms_accepted_at, terms_version, suspended_at'
+export const PROFILE_COLUMNS = 'id, email, name, role, onboarding_completed, ui_locale, session_version, email_verified_at, terms_accepted_at, terms_version, suspended_at, admin_role'
 
 export type Profile = {
   id: string; email: string; name: string | null; role: string | null; onboarding_completed: boolean | null
@@ -18,6 +18,14 @@ export type Profile = {
   terms_version: string | null
   /** Contul suspendat de echipă: nu mai poate intra (panoul de administrare). */
   suspended_at?: string | null
+  /** Rolul în echipă (doar pentru administratori). */
+  admin_role?: string | null
+}
+
+/** Rolul în echipă, doar cu valorile știute; un administrator vechi, fără rol scris, este proprietar. */
+export function adminRoleOf(role: string | null | undefined, adminRole: string | null | undefined): 'owner' | 'support' | 'finance' | null {
+  if (role !== 'admin') return null
+  return adminRole === 'support' || adminRole === 'finance' ? adminRole : 'owner'
 }
 
 /** Numele unui cont fără nume, în limba lui. */
@@ -33,6 +41,7 @@ export function profileToken(profile: Profile, provider: string, nowMs: number):
     email: profile.email,
     name: profile.name || defaultName(profile.ui_locale),
     role: profile.role === 'admin' ? 'admin' : 'user',
+    adminRole: adminRoleOf(profile.role, profile.admin_role),
     onboardingCompleted: !!profile.onboarding_completed,
     termsAccepted: !!profile.terms_accepted_at,
     termsVersion: profile.terms_version ?? null,

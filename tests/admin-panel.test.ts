@@ -114,3 +114,62 @@ test('anunțurile: publicul se curăță, iar fiecare primește textul în limba
   // Fără engleză completă, engleza primește româna
   assert.deepEqual(textFor({ ...both, message_en: null }, 'en'), { title: 'Salut', message: 'Mesaj' })
 })
+
+// ─── Prioritatea 3: rolurile echipei, CSV-ul ────────────────────────────────
+
+test('rolurile: fiecare vede doar paginile lui', async () => {
+  const { canAccess, canAccountAction, canImpersonate, seesMoney, isOwner } = await import('@/lib/admin/permissions')
+  // Proprietarul: tot
+  for (const p of ['/admin/audit', '/api/admin/flags', '/admin/financial', '/admin/tickets', '/api/admin/users/delete']) assert.equal(canAccess('owner', p), true, p)
+  // Suportul: conturi, tichete, anunțuri, e-mailuri; fără bani, jurnal, funcții sau ștergere
+  assert.equal(canAccess('support', '/admin/users/abc'), true)
+  assert.equal(canAccess('support', '/api/admin/tickets/1/replies'), true)
+  assert.equal(canAccess('support', '/admin/broadcast'), true)
+  assert.equal(canAccess('support', '/admin/financial'), false)
+  assert.equal(canAccess('support', '/api/admin/billing'), false)
+  assert.equal(canAccess('support', '/admin/audit'), false)
+  assert.equal(canAccess('support', '/api/admin/users/delete'), false)
+  assert.equal(canAccess('support', '/api/admin/autopilot'), false)
+  // Financiarul: bani și facturi; fără tichete sau anunțuri
+  assert.equal(canAccess('finance', '/admin/invoices'), true)
+  assert.equal(canAccess('finance', '/api/admin/billing'), true)
+  assert.equal(canAccess('finance', '/admin/tickets'), false)
+  assert.equal(canAccess('finance', '/api/admin/notify'), false)
+  // Un prefix nu prinde altă pagină care doar începe la fel
+  assert.equal(canAccess('support', '/admin/financial-report'), true)
+  assert.equal(canAccess(null, '/admin/users'), false)
+  // Acțiunile pe cont
+  assert.equal(canAccountAction('support', 'revoke_sessions'), true)
+  assert.equal(canAccountAction('support', 'suspend'), false)
+  assert.equal(canAccountAction('support', 'run_autopilot'), false)
+  assert.equal(canAccountAction('finance', 'sync_store'), false)
+  assert.equal(canAccountAction('owner', 'necunoscută'), true)
+  assert.equal(canAccountAction('support', 'necunoscută'), false)
+  assert.equal(canImpersonate('support'), true)
+  assert.equal(canImpersonate('finance'), false)
+  assert.equal(seesMoney('finance'), true)
+  assert.equal(seesMoney('support'), false)
+  assert.equal(isOwner('support'), false)
+})
+
+test('rolul din sesiune: doar valorile știute; un administrator vechi este proprietar', async () => {
+  const { adminRoleOf } = await import('@/lib/auth/session-token')
+  assert.equal(adminRoleOf('admin', null), 'owner')
+  assert.equal(adminRoleOf('admin', 'support'), 'support')
+  assert.equal(adminRoleOf('admin', 'finance'), 'finance')
+  assert.equal(adminRoleOf('admin', 'hacker'), 'owner')
+  assert.equal(adminRoleOf('user', 'owner'), null)
+})
+
+test('CSV: ghilimele unde trebuie, formulele nu pornesc, diacriticele rămân', async () => {
+  const { csvCell, toCsv } = await import('@/lib/admin/csv')
+  assert.equal(csvCell('Ana'), 'Ana')
+  assert.equal(csvCell('a;b'), '"a;b"')
+  assert.equal(csvCell('spune "da"'), '"spune ""da"""')
+  assert.equal(csvCell('=HYPERLINK("x")'), `"'=HYPERLINK(""x"")"`)
+  assert.equal(csvCell('+40'), "'+40")
+  assert.equal(csvCell(null), '')
+  const csv = toCsv([['Nume', 'Oraș'], ['Ștefan', 'Brașov']])
+  assert.ok(csv.startsWith('﻿'))
+  assert.equal(csv, '﻿Nume;Oraș\r\nȘtefan;Brașov\r\n')
+})

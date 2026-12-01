@@ -10,6 +10,7 @@ import { logAdminAction, type AuditAction } from '@/lib/admin/audit'
 import { logRun } from '@/lib/admin/job-runs'
 import { syncCommerceStore, isCommercePlatform } from '@/lib/commerce/sync'
 import { runAutopilot } from '@/lib/ads/autopilot'
+import { canAccountAction } from '@/lib/admin/permissions'
 
 // =============================================
 // POST /api/admin/accounts/{id}/actions — { action, reason?, store_id? }:
@@ -40,6 +41,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   const action = (ACTIONS as readonly string[]).includes(String(body?.action)) ? body!.action as Action : null
   if (!action) return NextResponse.json({ error: t('api.invalid_request') }, { status: 400 })
   const reason = typeof body?.reason === 'string' ? body.reason.trim().slice(0, 500) : ''
+  // Rolul în echipă: suportul nu suspendă și nu oprește pilotul; financiarul doar citește
+  if (!canAccountAction(session.user.adminRole ?? 'owner', action)) return NextResponse.json({ error: t('admin.role_forbidden') }, { status: 403 })
 
   const supabase = createAdminClient()
   const { data: user } = await supabase.from('users').select('id, email, role, ui_locale, email_verified_at, suspended_at').eq('id', id).maybeSingle()

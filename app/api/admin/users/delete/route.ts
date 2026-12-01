@@ -32,7 +32,7 @@ export async function POST(request: Request) {
     if (!user) return NextResponse.json({ error: t('api.user_not_found') }, { status: 404 })
     if (user.role === 'admin') return NextResponse.json({ error: t('api.cannot_delete_admin') }, { status: 400 })
 
-    const result = await deleteAccount(userId)
+    const result = await deleteAccount(userId, 'admin')
     if (!result.ok) {
       logApiError(ROUTE, 500, 'Ștergerea contului s-a oprit', { userId, step: result.step })
       return NextResponse.json({ error: t('api.user_delete_failed') }, { status: 500 })

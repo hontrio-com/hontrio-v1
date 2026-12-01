@@ -9,6 +9,7 @@ import { createAdminClient } from '@/lib/supabase/admin'
 import { clientIp } from '@/lib/security/rate-limit'
 import { getT } from '@/lib/i18n/server'
 import { logAdminAction } from '@/lib/admin/audit'
+import { canImpersonate } from '@/lib/admin/permissions'
 import { logApiError, logWarn } from '@/lib/logger'
 
 // =============================================
@@ -25,6 +26,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   const t = await getT()
   const session = await getServerSession(authOptions)
   if (!session?.user?.id || session.user.role !== 'admin') return NextResponse.json({ error: t('api.forbidden') }, { status: 403 })
+  if (!canImpersonate(session.user.adminRole ?? 'owner')) return NextResponse.json({ error: t('admin.role_forbidden') }, { status: 403 })
   const { id } = await params
   const supabase = createAdminClient()
 

@@ -29,6 +29,7 @@ import { AccountNotes } from '@/components/admin/account-notes'
 import type { AccountDetail, Period } from '@/lib/admin/accounts'
 import type { AccountBilling } from '@/lib/admin/billing'
 import { allowsSupportAccess, type ImpersonationRefusal } from '@/lib/auth/impersonation-rules'
+import { ADMIN_ROLES, canAccess, canAccountAction, canImpersonate, isOwner, type AdminRole } from '@/lib/admin/permissions'
 
 // =============================================
 // Un cont, pe larg: cine e, comenzile aduse de campaniile Hontrio (luna
@@ -76,6 +77,8 @@ export default function AccountPage() {
   const u = data.user
   const sales = data.sales[period]
   const self = u.id === session?.user?.id
+  // Rolul în echipă al celui care se uită: ce butoane vede (serverul verifică oricum)
+  const myRole: AdminRole = session?.user?.adminRole ?? 'owner'
   const roleLabel = (role: string) => t.has(`admin.users_role_${role}`) ? t(`admin.users_role_${role}`) : role
   const connected = data.stores.filter(s => s.connection_status === 'active').length
   const live = data.campaigns.filter(c => c.status === 'active').length
@@ -106,10 +109,10 @@ export default function AccountPage() {
     refresh()
   }
 
-  async function changeRole(role: string) {
-    setBusy(`role-${role}`)
+  async function changeRole(role: string, adminRole?: AdminRole) {
+    setBusy(`role-${adminRole ?? role}`)
     try {
-      const res = await post('/api/admin/users/role', { user_id: u.id, role })
+      const res = await post('/api/admin/users/role', { user_id: u.id, role, admin_role: adminRole })
       const body = await res.json().catch(() => ({}))
       if (!res.ok) { toast.error(body.error || t('admin.users_change_role_error')); return }
       toast.success(t('admin.users_role_changed', { role: roleLabel(role) }))
@@ -149,9 +152,11 @@ export default function AccountPage() {
         </div>}
         actions={<>
           <RefreshButton loading={loading} onClick={() => { refresh(); billing.refresh() }} />
-          <Button onClick={() => setNotify(true)}><Bell />{t('admin.send_notification')}</Button>
-          <Button variant="primary" disabled={!!cannotEnter} title={cannotEnter ? t(`admin.impersonate_refused_${cannotEnter}`) : undefined}
-            onClick={() => setImpersonate(true)}><LogIn />{t('admin.impersonate')}</Button>
+          {canAccess(myRole, '/api/admin/notify') && <Button onClick={() => setNotify(true)}><Bell />{t('admin.send_notification')}</Button>}
+          {canImpersonate(myRole) && (
+            <Button variant="primary" disabled={!!cannotEnter} title={cannotEnter ? t(`admin.impersonate_refused_${cannotEnter}`) : undefined}
+              onClick={() => setImpersonate(true)}><LogIn />{t('admin.impersonate')}</Button>
+          )}
         </>} />
 
       {cannotEnter === 'terms' && <Callout tone="info">{t('admin.impersonate_refused_terms')}</Callout>}
@@ -180,14 +185,16 @@ export default function AccountPage() {
       ]} />
 
       {tab === 'overview' && <AccountOverview data={data} f={f} />}
-      {tab === 'stores' && <AccountStores data={data} period={period} f={f} tools={s => (
+      {tab === 'stores' && <AccountStores data={data} period={period} f={f} tools={!canAccountAction(myRole, 'sync_store') ? undefined : s => (
         <>
           <Button size="sm" loading={busy === `sync-${s.id}`} disabled={!!busy || !!u.suspended_at} onClick={() => storeTool('sync_store', s.id)}>
             {busy !== `sync-${s.id}` && <RefreshCw />}{t('admin.runs_sync_now')}
           </Button>
-          <Button size="sm" loading={busy === `pilot-${s.id}`} disabled={!!busy || !!u.suspended_at} onClick={() => setPilotRun(s.id)}>
-            {busy !== `pilot-${s.id}` && <Play />}{t('admin.runs_pilot_now')}
-          </Button>
+          {canAccountAction(myRole, 'run_autopilot') && (
+            <Button size="sm" loading={busy === `pilot-${s.id}`} disabled={!!busy || !!u.suspended_at} onClick={() => setPilotRun(s.id)}>
+              {busy !== `pilot-${s.id}` && <Play />}{t('admin.runs_pilot_now')}
+            </Button>
+          )}
         </>
       )} />}
       {tab === 'campaigns' && <AccountCampaigns data={data} f={f} />}
@@ -195,9 +202,9 @@ export default function AccountPage() {
       {tab === 'activity' && <AccountActivity data={data} f={f} />}
 
       {tab === 'overview' && <AccountNotes data={data} onChanged={refresh} />}
-      {tab === 'overview' && <AccountControls data={data} self={self} onChanged={refresh} />}
+      {tab === 'overview' && <AccountControls data={data} self={self} onChanged={refresh} role={myRole} />}
 
-      {tab === 'overview' && (
+      {tab === 'overview' && isOwner(myRole) && (
         <Card>
           <CardHeader title={t('admin.acc_manage_title')} />
           <div className="space-y-5 px-5 pb-5 pt-3">
@@ -210,6 +217,19 @@ export default function AccountPage() {
                 ))}
               </div>
             </div>
+            {/* Rolul în echipă: ce poate face administratorul în panou */}
+            {u.role === 'admin' && (
+              <div>
+                <p className="mb-2 text-[13px] font-medium text-neutral-700">{t('admin.team_role')}</p>
+                <div className="grid max-w-2xl grid-cols-1 gap-2 sm:grid-cols-3">
+                  {ADMIN_ROLES.map(r => (
+                    <ChoiceCard key={r} active={(u.admin_role ?? 'owner') === r} disabled={!!busy || self}
+                      onClick={() => { if ((u.admin_role ?? 'owner') !== r) changeRole('admin', r) }}
+                      title={t(`admin.team_role_${r}`)} description={t(`admin.team_role_${r}_desc`)} />
+                  ))}
+                </div>
+              </div>
+            )}
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-neutral-100 pt-4">
               <div>
                 <p className="text-[13px] font-medium text-neutral-900">{t('admin.users_delete_title')}</p>

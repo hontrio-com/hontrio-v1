@@ -5,6 +5,8 @@ declare module 'next-auth' {
     user: {
       id: string
       role: 'user' | 'admin'
+      /** Rolul în echipă al administratorului (proprietar, suport, financiar). */
+      adminRole?: 'owner' | 'support' | 'finance' | null
     } & DefaultSession['user']
     /** Administratorul intrat în contul acestui client și până când poate rămâne (ms). */
     impersonator?: { name: string; email: string; until: number }
@@ -27,5 +29,9 @@ declare module 'next-auth/jwt' {
     impersonation?: { id: string; until: number }
     /** Când s-a scris ultima oară users.last_seen_at (ms). */
     seenAt?: number
+    /** Ziua (în România) scrisă ultima oară în user_active_days. */
+    activeDay?: string
+    /** Rolul în echipă al administratorului (users.admin_role). */
+    adminRole?: 'owner' | 'support' | 'finance' | null
   }
 }

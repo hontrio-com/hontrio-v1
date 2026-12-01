@@ -159,6 +159,8 @@ export type AccountDetail = {
     suspended_at: string | null; suspended_reason: string | null
     /** Etichetele echipei (doar în panou). */
     admin_tags: string[]
+    /** Rolul în echipă, pentru administratori. */
+    admin_role: string | null
   }
   /** Legătura cu Google, ca stare (fără contul Google). */
   google: { status: string; connected_at: string; last_error: string | null } | null
@@ -185,7 +187,7 @@ const STORE_COLUMNS = 'id, user_id, platform, store_name, store_url, connection_
 
 export async function accountDetail(supabase: Supabase, userId: string, nowMs: number): Promise<AccountDetail | null> {
   const { data: u } = await supabase.from('users')
-    .select('id, email, name, role, created_at, last_seen_at, email_verified_at, terms_accepted_at, terms_version, onboarding_completed, ui_locale, active_store_id, autopilot_paused_at, autopilot_paused_reason, suspended_at, suspended_reason, admin_tags')
+    .select('id, email, name, role, created_at, last_seen_at, email_verified_at, terms_accepted_at, terms_version, onboarding_completed, ui_locale, active_store_id, autopilot_paused_at, autopilot_paused_reason, suspended_at, suspended_reason, admin_tags, admin_role')
     .eq('id', userId).maybeSingle()
   if (!u) return null
 
@@ -281,6 +283,7 @@ export async function accountDetail(supabase: Supabase, userId: string, nowMs: n
       autopilot_paused_at: (u.autopilot_paused_at as string | null) ?? null, autopilot_paused_reason: (u.autopilot_paused_reason as string | null) ?? null,
       suspended_at: (u.suspended_at as string | null) ?? null, suspended_reason: (u.suspended_reason as string | null) ?? null,
       admin_tags: Array.isArray(u.admin_tags) ? (u.admin_tags as unknown[]).map(String) : [],
+      admin_role: (u.admin_role as string | null) ?? null,
     },
     google: conn ? { status: String(conn.status), connected_at: String(conn.created_at), last_error: (conn.last_error as string | null) ?? null } : null,
     stores: storeDetails,

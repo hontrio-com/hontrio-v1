@@ -3,7 +3,7 @@
 import { useMemo, useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { Activity, Bell, ChevronRight, Receipt, Search, ShoppingBag, Store, Users } from 'lucide-react'
+import { Activity, Bell, ChevronRight, Download, Receipt, Search, ShoppingBag, Store, Users } from 'lucide-react'
 import { useT } from '@/lib/i18n/context'
 import { PageHeader } from '@/components/app/page-header'
 import { Card } from '@/components/app/surface'
@@ -13,6 +13,8 @@ import { Button } from '@/components/app/button'
 import { Input, Select } from '@/components/app/input'
 import { Table, Td, Th, Tr } from '@/components/app/table'
 import { EmptyState } from '@/components/app/feedback'
+import { Pagination } from '@/components/app/pagination'
+import { toCsv, downloadCsv } from '@/lib/admin/csv'
 import { FadeIn } from '@/components/app/motion'
 import { useFormats } from '@/components/app/formats'
 import { useTimeAgo } from '@/components/app/time'
@@ -37,6 +39,8 @@ type Data = AccountsList & { balances?: Record<string, Balance> }
 
 /** Suma pentru sortare: monedele adunate ca numere (doar ordinea contează). */
 const total = (m: Money) => Object.values(m).reduce((s, v) => s + v, 0)
+// Câte conturi pe o pagină a tabelului (lista se citește întreagă, iar paginile se taie în browser)
+const PER_PAGE = 50
 
 export default function AdminUsersPage() {
   const { t } = useT()
@@ -48,6 +52,7 @@ export default function AdminUsersPage() {
   const [search, setSearch] = useState('')
   const [filter, setFilter] = useState<Filter>('all')
   const [sort, setSort] = useState<Sort>('newest')
+  const [page, setPage] = useState(1)
 
   const shown = useMemo(() => {
     const due = (a: AccountRow) => total(data?.balances?.[a.id]?.due ?? {})
@@ -82,6 +87,17 @@ export default function AdminUsersPage() {
       <PageHeader title={t('admin.nav_users')} description={t('admin.accounts_description')}
         actions={<>
           <RefreshButton loading={loading} onClick={refresh} />
+          {/* Lista de acum (cu filtrele și ordinea alese), ca fișier CSV pentru Excel */}
+          <Button disabled={!shown.length} onClick={() => downloadCsv(`hontrio-conturi-${new Date().toISOString().slice(0, 10)}.csv`, toCsv([
+            [t('admin.csv_name'), t('admin.csv_email'), t('admin.csv_created'), t('admin.csv_last_seen'), t('admin.csv_role'), t('admin.csv_stores'), t('admin.csv_platforms'),
+              t('admin.csv_campaigns'), t('admin.csv_hontrio_30d'), t('admin.csv_due'), t('admin.csv_tags'), t('admin.csv_status')],
+            ...shown.map(a => [
+              a.name ?? '', a.email, a.created_at.slice(0, 10), a.last_seen_at?.slice(0, 10) ?? '', a.role,
+              a.stores.map(s => s.name).join('; '), [...new Set(a.stores.map(s => platformName(s.platform)))].join('; '),
+              String(a.campaigns.active), money.many(a.d30.sales), money.many(data.balances?.[a.id]?.due ?? {}), a.tags.join('; '),
+              a.suspended ? t('admin.acc_suspended') : '',
+            ]),
+          ]))}><Download />{t('admin.csv_export')}</Button>
           {/* Anunțurile (către toți sau către o parte) pleacă din pagina lor */}
           <Button asChild variant="primary"><Link href="/admin/broadcast"><Bell />{t('admin.users_global_notification')}</Link></Button>
         </>} />
@@ -99,13 +115,13 @@ export default function AdminUsersPage() {
       </div>
 
       <div className="flex flex-col gap-2 sm:flex-row">
-        <Input icon={<Search />} wrapperClassName="flex-1" value={search} onChange={e => setSearch(e.target.value)} placeholder={t('admin.accounts_search')} />
-        <Select value={filter} onChange={e => setFilter(e.target.value as Filter)} wrapperClassName="sm:w-52" aria-label={t('admin.accounts_filter')}>
+        <Input icon={<Search />} wrapperClassName="flex-1" value={search} onChange={e => { setSearch(e.target.value); setPage(1) }} placeholder={t('admin.accounts_search')} />
+        <Select value={filter} onChange={e => { setFilter(e.target.value as Filter); setPage(1) }} wrapperClassName="sm:w-52" aria-label={t('admin.accounts_filter')}>
           {(['all', 'campaigns', 'no_store', 'due', 'admins', 'suspended'] as const).map(v => <option key={v} value={v}>{t(`admin.accounts_filter_${v}`)}</option>)}
           {/* Etichetele echipei, ca filtre */}
           {[...new Set(data.accounts.flatMap(a => a.tags))].sort().map(tag => <option key={tag} value={`tag:${tag}`}>{t('admin.accounts_filter_tag', { tag })}</option>)}
         </Select>
-        <Select value={sort} onChange={e => setSort(e.target.value as Sort)} wrapperClassName="sm:w-52" aria-label={t('admin.accounts_sort')}>
+        <Select value={sort} onChange={e => { setSort(e.target.value as Sort); setPage(1) }} wrapperClassName="sm:w-52" aria-label={t('admin.accounts_sort')}>
           {(['newest', 'seen', 'hontrio', 'due'] as const).map(v => <option key={v} value={v}>{t(`admin.accounts_sort_${v}`)}</option>)}
         </Select>
       </div>
@@ -127,7 +143,7 @@ export default function AdminUsersPage() {
               </tr>
             </thead>
             <tbody>
-              {shown.map(a => {
+              {shown.slice((page - 1) * PER_PAGE, page * PER_PAGE).map(a => {
                 const open = () => router.push(`/admin/users/${a.id}`)
                 const balance = data.balances?.[a.id]
                 return (
@@ -180,6 +196,9 @@ export default function AdminUsersPage() {
               })}
             </tbody>
           </Table>
+        )}
+        {shown.length > PER_PAGE && (
+          <Pagination page={page} total={shown.length} perPage={PER_PAGE} onChange={setPage} className="border-t border-neutral-100 px-5 py-3" />
         )}
       </Card>
 

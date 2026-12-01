@@ -46,6 +46,30 @@ export function log(level: LogLevel, route: string, message: string, extra?: Rec
 
 export function logError(route: string, message: string, extra?: Record<string, unknown>) {
   log('ERROR', route, message, extra)
+  recordError(route, message, extra)
+}
+
+// Aceeași eroare (ruta și mesajul) se scrie cel mult o dată pe minut din fiecare instanță; între timp, se numără
+const recent = new Map<string, { at: number; pending: number }>()
+
+/**
+ * Eroarea intră în error_events (panoul de administrare › Erori și alertele): grupată după rută și mesaj, cu
+ * numărul de apariții și ultimele detalii. Doar în serverul Next (nu în teste sau scripturi). Nu așteaptă.
+ */
+function recordError(route: string, message: string, extra?: Record<string, unknown>) {
+  if (!process.env.NEXT_RUNTIME || !process.env.SUPABASE_SERVICE_ROLE_KEY) return
+  const fingerprint = `${route}|${message}`.slice(0, 300)
+  const now = Date.now()
+  const seen = recent.get(fingerprint)
+  if (seen && now - seen.at < 60_000) { seen.pending++; return }
+  const count = 1 + (seen?.pending ?? 0)
+  recent.set(fingerprint, { at: now, pending: 0 })
+  if (recent.size > 500) recent.clear()
+  let details: Record<string, unknown> | null = null
+  try { details = extra ? JSON.parse(JSON.stringify(extra).slice(0, 2000)) as Record<string, unknown> : null } catch { details = null }
+  void import('@/lib/supabase/admin')
+    .then(({ createAdminClient }) => createAdminClient().rpc('error_event_bump', { p_fingerprint: fingerprint, p_route: route, p_message: message, p_extra: details, p_count: count }))
+    .catch(() => {})
 }
 
 export function logWarn(route: string, message: string, extra?: Record<string, unknown>) {
