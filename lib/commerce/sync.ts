@@ -73,7 +73,7 @@ async function schedule(storeId: string, result: CommerceSyncResult) {
         await supabase.from('stores').update({ sync_failures: 0, sync_idle: 0, next_sync_at: new Date(Date.now() + NEXT_AFTER_SUCCESS_MS).toISOString() }).eq('id', storeId)
         return
       }
-      const { data } = await supabase.from('stores').select('sync_idle, users(last_seen_at)').eq('id', storeId).maybeSingle()
+      const { data } = await supabase.from('stores').select('sync_idle, users!stores_user_id_fkey(last_seen_at)').eq('id', storeId).maybeSingle()
       const idle = Math.min(20, (Number(data?.sync_idle) || 0) + 1)
       const owner = (data?.users ?? null) as { last_seen_at?: string | null } | null
       const seen = owner?.last_seen_at ? Date.parse(owner.last_seen_at) : 0
