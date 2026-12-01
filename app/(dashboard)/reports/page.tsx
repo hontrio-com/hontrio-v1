@@ -189,7 +189,7 @@ export default function ReportsPage() {
         {!ads ? (
           <Callout tone="info"
             action={(noAdsReason === 'reports.no_ads_google' || noAdsReason === 'reports.no_ads_account') && (
-              <Button asChild size="sm"><Link href="/settings?tab=integrations">{t('reports.go_settings')}<ArrowRight /></Link></Button>
+              <Button asChild size="sm"><Link href="/settings?tab=integrations&open=google_ads">{t('reports.go_settings')}<ArrowRight /></Link></Button>
             )}>
             {t(noAdsReason)}
           </Callout>

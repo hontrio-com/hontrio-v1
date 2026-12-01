@@ -144,8 +144,8 @@ export async function GET(request: Request) {
   // Pașii până la prima campanie, în ordinea în care se fac
   const checklist = [
     { id: 'store', done: !!store && supported && store.connection_status === 'active', href: '/settings?tab=integrations', external: false },
-    { id: 'google_ads', done: googleConnected, href: '/settings?tab=integrations', external: false },
-    { id: 'ads_account', done: !!account, href: '/settings?tab=integrations', external: false },
+    { id: 'google_ads', done: googleConnected, href: '/settings?tab=integrations&open=google_ads', external: false },
+    { id: 'ads_account', done: !!account, href: '/settings?tab=integrations&open=google_ads', external: false },
     // „De verificat" (un plugin pe care Hontrio nu-l poate întreba) trece, dar se spune
     ...(['merchant', 'conversion'] as const).map(id => {
       const step = setup?.[id]

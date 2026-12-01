@@ -11,9 +11,8 @@ import { Callout } from '@/components/app/feedback'
 import { toast } from 'sonner'
 
 // =============================================
-// Edinio — cardul din Setări → Integrări
-// Neconectat: pornește conectarea (aprobarea se face în panoul Edinio).
-// Conectat: starea sincronizării, ce are magazinul legat la Google, butoanele.
+// Edinio — magazinul legat, în fereastra Edinio din Setări → Integrări:
+// starea sincronizării, ce are magazinul legat la Google, butoanele.
 // =============================================
 
 export type EdinioStore = {
@@ -37,30 +36,9 @@ export function EdinioLogo({ className = 'size-5' }: { className?: string }) {
   return <img src="/integrations/edinio.png" alt="" className={`${className} object-contain`} />
 }
 
-export function EdinioConnectCard() {
-  const { t } = useT()
-  const [going, setGoing] = useState(false)
-
-  return (
-    <Card className="flex flex-col">
-      <CardHeader icon={<EdinioLogo className="size-4" />} title="Edinio" description={t('edinio.subtitle')}
-        action={<Badge tone="brand">{t('edinio.recommended')}</Badge>} />
-      <div className="flex flex-1 flex-col gap-3 px-5 pb-5 pt-4">
-        <p className="text-[13px] leading-relaxed text-neutral-500">{t('edinio.connect_desc')}</p>
-        <Button asChild variant="primary" className="mt-auto w-full">
-          <a href="/api/integrations/edinio/connect" onClick={() => setGoing(true)}>
-            {going ? <Loader2 className="animate-spin" /> : <EdinioLogo className="size-4" />}
-            {going ? t('edinio.connecting') : t('edinio.connect')}
-          </a>
-        </Button>
-        <p className="text-center text-[12px] leading-relaxed text-neutral-400">{t('edinio.connect_note')}</p>
-      </div>
-    </Card>
-  )
-}
-
-export function EdinioStoreCard({ store, onChanged, onDisconnected, header, leaveRemovesCampaigns }: {
+export function EdinioStoreCard({ store, onChanged, onDisconnected, header, leaveRemovesCampaigns, className }: {
   store: EdinioStore
+  className?: string
   onChanged: () => void
   onDisconnected: () => void
   /** Deconectarea șterge campaniile Hontrio ale magazinului din Google Ads (Termeni, art. 14.5). */
@@ -135,7 +113,7 @@ export function EdinioStoreCard({ store, onChanged, onDisconnected, header, leav
   ]
 
   return (
-    <Card>
+    <Card className={className}>
       <CardHeader icon={<EdinioLogo className="size-4" />} title={store.store_name || 'Edinio'} description={t('edinio.platform_label')}
         action={<>{header}{revoked ? <Badge tone="red" dot>{t('edinio.revoked')}</Badge> : <Badge tone="green" dot>{t('settings.connected')}</Badge>}</>} />
 

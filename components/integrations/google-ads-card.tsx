@@ -4,15 +4,14 @@ import { useEffect, useState, useSyncExternalStore } from 'react'
 import { ExternalLink, Loader2, RefreshCw, Unplug } from 'lucide-react'
 import { useT } from '@/lib/i18n/context'
 import { cn } from '@/lib/utils'
-import { Card, CardHeader } from '@/components/app/surface'
 import { Badge } from '@/components/app/badge'
 import { Button, linkStyles } from '@/components/app/button'
 import { ChoiceCard, Select } from '@/components/app/input'
 import { Callout, Skeleton } from '@/components/app/feedback'
 
 // =============================================
-// Google Ads în Setări → Integrări: legarea contului Google (o dată pe om) și
-// contul Google Ads în care rulează campaniile fiecărui magazin.
+// Google Ads, în fereastra din Setări → Integrări: legarea contului Google
+// (o dată pe om) și contul Google Ads în care rulează campaniile fiecărui magazin.
 // =============================================
 
 type Connection = { id: string; google_email: string | null; status: 'active' | 'revoked' | 'error'; last_error: string | null }
@@ -26,7 +25,7 @@ type StoreRef = { id: string; platform: string; store_name: string | null; store
 
 const KNOWN_ERRORS = ['access_denied', 'missing_scope', 'no_refresh_token', 'state', 'rate_limited', 'not_configured']
 
-function formatCustomerId(id: string) {
+export function formatCustomerId(id: string) {
   return id.replace(/^(\d{3})(\d{3})(\d{4})$/, '$1-$2-$3')
 }
 
@@ -157,81 +156,80 @@ export default function GoogleAdsCard() {
   const store = stores.find(s => s.id === storeId) ?? stores[stores.length - 1] ?? null
   const chosen = store?.google_ads_customer_id ?? null
 
+  // Fereastra din Setări are titlul (Google Ads) și starea; aici, doar ce se face
   return (
-    <Card>
-      <CardHeader icon={<GoogleLogo />} title="Google Ads" description={connection?.google_email || t('google_ads.subtitle')}
-        action={connection && !revoked ? <Badge tone="green" dot>{t('settings.connected')}</Badge> : revoked ? <Badge tone="red" dot>{t('google_ads.revoked')}</Badge> : undefined} />
+    <div className="space-y-4">
+      {connection && !revoked && connection.google_email && (
+        <p className="flex items-center gap-2 text-[13px] text-neutral-600"><Badge tone="green" dot>{t('settings.connected')}</Badge>{connection.google_email}</p>
+      )}
+      {notice && <Callout tone={notice.ok ? 'success' : 'warning'} onClose={() => setNotice(null)}>{notice.text}</Callout>}
 
-      <div className="space-y-4 px-5 pb-5 pt-4">
-        {notice && <Callout tone={notice.ok ? 'success' : 'warning'} onClose={() => setNotice(null)}>{notice.text}</Callout>}
-
-        {loading ? (
-          <Skeleton className="h-16 rounded-xl" />
-        ) : !connection || revoked ? (
-          <div className="space-y-3">
-            <p className="text-[13px] leading-relaxed text-neutral-500">
-              {revoked ? t('google_ads.revoked_desc') : t('google_ads.connect_desc')}{' '}
-              {/* Ce face Hontrio cu datele Google, înainte de ecranul Google (cerut la verificarea OAuth) */}
-              <a href="/legal/privacy#google" target="_blank" rel="noopener" className="font-medium text-neutral-800 underline decoration-neutral-300 underline-offset-2 hover:decoration-neutral-800">{t('site.data_privacy')}</a>
-            </p>
-            <Button asChild variant="primary" className="w-full">
-              <a href="/api/integrations/google/connect"><GoogleLogo />{revoked ? t('google_ads.reconnect') : t('google_ads.connect')}</a>
-            </Button>
-            <a href="https://ads.google.com/home/" target="_blank" rel="noopener"
-              className="flex items-center justify-center gap-1 text-[12px] text-neutral-500 hover:text-neutral-800">
-              {t('google_ads.no_account')}<ExternalLink className="size-3" />
-            </a>
-          </div>
-        ) : (
-          <div className="space-y-4">
-            {advertisers.length === 0 ? (
-              <Callout tone="info">{t('google_ads.no_accounts')}</Callout>
-            ) : !store ? (
-              <Callout tone="info">{t('google_ads.no_store')}</Callout>
-            ) : (
-              <div className="space-y-3">
-                {stores.length > 1 && (
-                  <label className="block">
-                    <span className="text-[12px] font-medium text-neutral-600">{t('google_ads.store_label')}</span>
-                    <Select value={store.id} onChange={e => setStoreId(e.target.value)} wrapperClassName="mt-1.5">
-                      {stores.map(s => <option key={s.id} value={s.id}>{storeName(s)}</option>)}
-                    </Select>
-                    <span className="mt-1.5 block text-[12px] text-neutral-500">{t('google_ads.per_store_hint')}</span>
-                  </label>
-                )}
-                <p className="text-[12px] font-medium text-neutral-600">{t('google_ads.account_for_store', { store: storeName(store) })}</p>
-                <div className="max-h-80 space-y-2 overflow-y-auto">
-                  {advertisers.map(a => {
-                    const selected = a.customer_id === chosen
-                    const others = stores.filter(s => s.id !== store.id && s.google_ads_customer_id === a.customer_id)
-                    const currencyDiffers = !!a.currency_code && !!store.currency && a.currency_code !== store.currency
-                    return (
-                      <ChoiceCard key={a.customer_id} active={selected} disabled={!!selecting} onClick={() => !selected && handleSelect(a.customer_id)}
-                        title={<span className="flex items-center gap-1.5">{a.descriptive_name || formatCustomerId(a.customer_id)}{a.is_test_account && <Badge tone="amber" className="h-[18px] px-1 text-[10px]">TEST</Badge>}</span>}
-                        aside={selecting === a.customer_id ? <Loader2 className="size-3.5 animate-spin text-neutral-400" /> : undefined}
-                        description={<>
-                          <span className="block tabular-nums">{formatCustomerId(a.customer_id)}{a.currency_code ? ` · ${a.currency_code}` : ''}{a.time_zone ? ` · ${a.time_zone}` : ''}</span>
-                          {currencyDiffers && <span className="block text-amber-700">{t('google_ads.currency_mismatch', { account: a.currency_code!, store: store.currency! })}</span>}
-                          {others.length > 0 && <span className="block">{t('google_ads.used_by_other_store', { store: others.map(storeName).join(', ') })}</span>}
-                        </>} />
-                    )
-                  })}
-                </div>
-                {chosen && (
-                  <button onClick={() => handleSelect(null)} disabled={!!selecting} className={cn(linkStyles, 'text-[12px] font-normal text-neutral-500 disabled:opacity-50')}>
-                    {selecting === 'none' ? <Loader2 className="inline size-3 animate-spin" /> : t('google_ads.clear_account')}
-                  </button>
-                )}
+      {loading ? (
+        <Skeleton className="h-16 rounded-xl" />
+      ) : !connection || revoked ? (
+        <div className="space-y-3">
+          <p className="text-[13px] leading-relaxed text-neutral-500">
+            {revoked ? t('google_ads.revoked_desc') : t('google_ads.connect_desc')}{' '}
+            {/* Ce face Hontrio cu datele Google, înainte de ecranul Google (cerut la verificarea OAuth) */}
+            <a href="/legal/privacy#google" target="_blank" rel="noopener" className="font-medium text-neutral-800 underline decoration-neutral-300 underline-offset-2 hover:decoration-neutral-800">{t('site.data_privacy')}</a>
+          </p>
+          <Button asChild variant="primary" className="w-full">
+            <a href="/api/integrations/google/connect"><GoogleLogo />{revoked ? t('google_ads.reconnect') : t('google_ads.connect')}</a>
+          </Button>
+          <a href="https://ads.google.com/home/" target="_blank" rel="noopener"
+            className="flex items-center justify-center gap-1 text-[12px] text-neutral-500 hover:text-neutral-800">
+            {t('google_ads.no_account')}<ExternalLink className="size-3" />
+          </a>
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {advertisers.length === 0 ? (
+            <Callout tone="info">{t('google_ads.no_accounts')}</Callout>
+          ) : !store ? (
+            <Callout tone="info">{t('google_ads.no_store')}</Callout>
+          ) : (
+            <div className="space-y-3">
+              {stores.length > 1 && (
+                <label className="block">
+                  <span className="text-[12px] font-medium text-neutral-600">{t('google_ads.store_label')}</span>
+                  <Select value={store.id} onChange={e => setStoreId(e.target.value)} wrapperClassName="mt-1.5">
+                    {stores.map(s => <option key={s.id} value={s.id}>{storeName(s)}</option>)}
+                  </Select>
+                  <span className="mt-1.5 block text-[12px] text-neutral-500">{t('google_ads.per_store_hint')}</span>
+                </label>
+              )}
+              <p className="text-[12px] font-medium text-neutral-600">{t('google_ads.account_for_store', { store: storeName(store) })}</p>
+              <div className="max-h-80 space-y-2 overflow-y-auto">
+                {advertisers.map(a => {
+                  const selected = a.customer_id === chosen
+                  const others = stores.filter(s => s.id !== store.id && s.google_ads_customer_id === a.customer_id)
+                  const currencyDiffers = !!a.currency_code && !!store.currency && a.currency_code !== store.currency
+                  return (
+                    <ChoiceCard key={a.customer_id} active={selected} disabled={!!selecting} onClick={() => !selected && handleSelect(a.customer_id)}
+                      title={<span className="flex items-center gap-1.5">{a.descriptive_name || formatCustomerId(a.customer_id)}{a.is_test_account && <Badge tone="amber" className="h-[18px] px-1 text-[10px]">TEST</Badge>}</span>}
+                      aside={selecting === a.customer_id ? <Loader2 className="size-3.5 animate-spin text-neutral-400" /> : undefined}
+                      description={<>
+                        <span className="block tabular-nums">{formatCustomerId(a.customer_id)}{a.currency_code ? ` · ${a.currency_code}` : ''}{a.time_zone ? ` · ${a.time_zone}` : ''}</span>
+                        {currencyDiffers && <span className="block text-amber-700">{t('google_ads.currency_mismatch', { account: a.currency_code!, store: store.currency! })}</span>}
+                        {others.length > 0 && <span className="block">{t('google_ads.used_by_other_store', { store: others.map(storeName).join(', ') })}</span>}
+                      </>} />
+                  )
+                })}
               </div>
-            )}
-
-            <div className="flex flex-wrap gap-2 border-t border-neutral-100 pt-4">
-              <Button loading={refreshing} onClick={handleRefresh}>{!refreshing && <RefreshCw />}{t('google_ads.refresh')}</Button>
-              <Button variant="danger" loading={disconnecting} onClick={handleDisconnect}>{!disconnecting && <Unplug />}{t('google_ads.disconnect')}</Button>
+              {chosen && (
+                <button onClick={() => handleSelect(null)} disabled={!!selecting} className={cn(linkStyles, 'text-[12px] font-normal text-neutral-500 disabled:opacity-50')}>
+                  {selecting === 'none' ? <Loader2 className="inline size-3 animate-spin" /> : t('google_ads.clear_account')}
+                </button>
+              )}
             </div>
+          )}
+
+          <div className="flex flex-wrap gap-2 border-t border-neutral-100 pt-4">
+            <Button loading={refreshing} onClick={handleRefresh}>{!refreshing && <RefreshCw />}{t('google_ads.refresh')}</Button>
+            <Button variant="danger" loading={disconnecting} onClick={handleDisconnect}>{!disconnecting && <Unplug />}{t('google_ads.disconnect')}</Button>
           </div>
-        )}
-      </div>
-    </Card>
+        </div>
+      )}
+    </div>
   )
 }

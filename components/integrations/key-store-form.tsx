@@ -1,7 +1,7 @@
 'use client'
 
 import { useId, useState } from 'react'
-import { Download, Eye, EyeOff, Globe, KeyRound, LayoutGrid, Lock, Plug, ShoppingBag, ShoppingCart, Wifi } from 'lucide-react'
+import { Download, Eye, EyeOff, Globe, KeyRound, Lock, Plug, Wifi } from 'lucide-react'
 import { useT } from '@/lib/i18n/context'
 import { cn } from '@/lib/utils'
 import { PLATFORM_NAMES } from '@/lib/commerce/platforms'
@@ -9,7 +9,6 @@ import { OPENCART_DOWNLOADS } from '@/lib/opencart/downloads'
 import { Button } from '@/components/app/button'
 import { Callout } from '@/components/app/feedback'
 import { inputStyles } from '@/components/app/input'
-import { Card, CardHeader } from '@/components/app/surface'
 import { Tutorial } from '@/components/integrations/tutorial'
 
 // =============================================
@@ -33,8 +32,6 @@ const FIELDS: Record<KeyStorePlatform, FieldName[]> = {
 const STEPS: Record<KeyStorePlatform, number[]> = { gomag: [1, 2, 3], merchantpro: [1, 2, 3, 4], opencart: [1, 2, 3, 4] }
 
 const FIELD_ICONS: Record<FieldName, typeof Globe> = { store_url: Globe, api_key: KeyRound, api_secret: Lock }
-
-export const KEY_PLATFORM_ICONS: Record<KeyStorePlatform, typeof Globe> = { gomag: ShoppingBag, merchantpro: LayoutGrid, opencart: ShoppingCart }
 
 export type ConnectedStore = { id: string; store_name: string | null; store_url: string }
 
@@ -166,26 +163,22 @@ export function KeyStoreForm({ platform, variant, onConnected }: {
     )
   }
 
-  const Icon = KEY_PLATFORM_ICONS[platform]
+  // În Setări, formularul stă într-o fereastră care are deja numele platformei
   return (
-    <Card className="flex flex-col">
-      <CardHeader icon={<Icon />} title={name} description={t(`integrations.${platform}_subtitle`)} />
-      <div className="flex flex-1 flex-col gap-3 px-5 pb-5 pt-4">
-        <p className="text-[13px] leading-relaxed text-neutral-500">{t(`integrations.${platform}_desc`)}</p>
-        {downloads}
-        {fieldList}
-        {feedback}
-        <details className="group rounded-lg bg-neutral-50 px-3 py-2 text-[12px] text-neutral-600 ring-1 ring-inset ring-neutral-200/60">
-          <summary className="flex cursor-pointer list-none items-center gap-1.5 font-medium text-neutral-700"><KeyRound className="size-3.5 text-neutral-400" />{t('integrations.tutorial_title')}</summary>
-          {steps}
-        </details>
-        <div className="mt-auto flex gap-2 pt-1">
-          <Button loading={busy === 'test'} disabled={!!busy} onClick={test}>{busy !== 'test' && <Wifi />}{t('settings.test_btn')}</Button>
-          <Button variant="primary" loading={busy === 'connect'} disabled={!!busy} onClick={connect} className="flex-1">
-            {busy !== 'connect' && <Plug />}{busy === 'connect' ? t('common.connecting') : t('onboarding.connect_store')}
-          </Button>
-        </div>
+    <div className="flex flex-col gap-3">
+      {downloads}
+      {fieldList}
+      {feedback}
+      <details className="group rounded-lg bg-neutral-50 px-3 py-2 text-[12px] text-neutral-600 ring-1 ring-inset ring-neutral-200/60">
+        <summary className="flex cursor-pointer list-none items-center gap-1.5 font-medium text-neutral-700"><KeyRound className="size-3.5 text-neutral-400" />{t('integrations.tutorial_title')}</summary>
+        {steps}
+      </details>
+      <div className="flex gap-2 pt-1">
+        <Button loading={busy === 'test'} disabled={!!busy} onClick={test}>{busy !== 'test' && <Wifi />}{t('settings.test_btn')}</Button>
+        <Button variant="primary" loading={busy === 'connect'} disabled={!!busy} onClick={connect} className="flex-1">
+          {busy !== 'connect' && <Plug />}{busy === 'connect' ? t('common.connecting') : t('onboarding.connect_store')}
+        </Button>
       </div>
-    </Card>
+    </div>
   )
 }

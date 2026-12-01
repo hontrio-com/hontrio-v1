@@ -1,5 +1,4 @@
 {
-  "subtitle": "Connect your account to run campaigns",
   "connect": "Connect with Google",
   "reconnect": "Reconnect Google",
   "connect_desc": "Next, Google asks for your consent for Hontrio to access Google Ads and Merchant Center. Hontrio reads campaigns, budgets, results, search terms and product statuses, creates and manages its own campaigns in your account, and adds a “Hontrio” data source in Merchant Center. Your existing campaigns only change if you choose so at launch. You pay Google directly for the ads, and you can revoke access at any time.",

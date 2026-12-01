@@ -1,10 +1,9 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { RefreshCw, ShoppingBag } from 'lucide-react'
+import { RefreshCw } from 'lucide-react'
 import { useT } from '@/lib/i18n/context'
 import { translateStored } from '@/lib/i18n/stored'
-import { Card, CardHeader } from '@/components/app/surface'
 import { Button } from '@/components/app/button'
 import { Input, Select } from '@/components/app/input'
 import { Callout, Skeleton } from '@/components/app/feedback'
@@ -78,51 +77,48 @@ export default function MerchantCard() {
   const options = [...new Set([state.edinio, ...state.linked, state.chosen].filter((x): x is string => !!x))]
   const syncedAt = state.synced_at ? new Intl.DateTimeFormat(intlLocale, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(state.synced_at)) : null
 
+  // Fereastra din Setări are titlul (Merchant Center); aici, contul și ce se face
   return (
-    <Card>
-      <CardHeader icon={<ShoppingBag />} title={t('settings.merchant_title')} description={t('settings.merchant_desc')}
-        action={state.merchant_center_id && (
-          <Button size="sm" loading={busy === 'sync'} disabled={!!busy} onClick={sync}>{busy !== 'sync' && <RefreshCw />}{t('settings.merchant_sync')}</Button>
-        )} />
-
-      <div className="space-y-4 px-5 pb-5 pt-4 text-[13px]">
-        {state.merchant_center_id ? (
+    <div className="space-y-4 text-[13px]">
+      {state.merchant_center_id ? (
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <p className="text-neutral-800">
             {t('settings.merchant_account', { id: state.merchant_center_id })}{' '}
             <span className="text-neutral-500">
               {state.chosen ? t('settings.merchant_from_chosen') : state.edinio ? t('settings.merchant_from_edinio') : t('settings.merchant_from_ads')}
             </span>
           </p>
-        ) : (
-          <p className="text-neutral-500">{t('settings.merchant_none')}</p>
-        )}
-
-        {/* Alt cont: dintre cele știute, sau scris de mână */}
-        <div className="flex flex-wrap items-center gap-2">
-          {options.length > 1 && (
-            <Select value={state.merchant_center_id ?? ''} disabled={!!busy} wrapperClassName="w-48"
-              onChange={e => patch({ merchant_center_id: e.target.value || null }, 'choose')}>
-              {options.map(id => <option key={id} value={id}>{id}</option>)}
-            </Select>
-          )}
-          <Input value={manual} onChange={e => setManual(e.target.value.replace(/\D/g, ''))} inputMode="numeric" wrapperClassName="w-48" className="tabular-nums"
-            placeholder={t('settings.merchant_manual_placeholder')} aria-label={t('settings.merchant_manual_placeholder')} />
-          <Button variant="dark" loading={busy === 'choose'} disabled={!manual || !!busy}
-            onClick={() => { if (manual) patch({ merchant_center_id: manual }, 'choose').then(() => setManual('')) }}>
-            {t('settings.merchant_use')}
-          </Button>
+          <Button size="sm" loading={busy === 'sync'} disabled={!!busy} onClick={sync}>{busy !== 'sync' && <RefreshCw />}{t('settings.merchant_sync')}</Button>
         </div>
+      ) : (
+        <p className="text-neutral-500">{t('settings.merchant_none')}</p>
+      )}
 
-        {state.merchant_center_id && (
-          <p className="text-[12px] leading-relaxed text-neutral-500">
-            {syncedAt
-              ? t('settings.merchant_status', { when: syncedAt, matched: fmtInt.format(state.matched) })
-              : t('settings.merchant_never')}
-          </p>
+      {/* Alt cont: dintre cele știute, sau scris de mână */}
+      <div className="flex flex-wrap items-center gap-2">
+        {options.length > 1 && (
+          <Select value={state.merchant_center_id ?? ''} disabled={!!busy} wrapperClassName="w-48"
+            onChange={e => patch({ merchant_center_id: e.target.value || null }, 'choose')}>
+            {options.map(id => <option key={id} value={id}>{id}</option>)}
+          </Select>
         )}
-        {state.error && <Callout tone="danger">{translateStored(t, state.error)}</Callout>}
-        {notice && <Callout tone={notice.ok ? 'success' : 'danger'} onClose={() => setNotice(null)}>{notice.text}</Callout>}
+        <Input value={manual} onChange={e => setManual(e.target.value.replace(/\D/g, ''))} inputMode="numeric" wrapperClassName="w-48" className="tabular-nums"
+          placeholder={t('settings.merchant_manual_placeholder')} aria-label={t('settings.merchant_manual_placeholder')} />
+        <Button variant="dark" loading={busy === 'choose'} disabled={!manual || !!busy}
+          onClick={() => { if (manual) patch({ merchant_center_id: manual }, 'choose').then(() => setManual('')) }}>
+          {t('settings.merchant_use')}
+        </Button>
       </div>
-    </Card>
+
+      {state.merchant_center_id && (
+        <p className="text-[12px] leading-relaxed text-neutral-500">
+          {syncedAt
+            ? t('settings.merchant_status', { when: syncedAt, matched: fmtInt.format(state.matched) })
+            : t('settings.merchant_never')}
+        </p>
+      )}
+      {state.error && <Callout tone="danger">{translateStored(t, state.error)}</Callout>}
+      {notice && <Callout tone={notice.ok ? 'success' : 'danger'} onClose={() => setNotice(null)}>{notice.text}</Callout>}
+    </div>
   )
 }

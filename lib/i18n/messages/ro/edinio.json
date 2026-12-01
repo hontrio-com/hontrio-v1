@@ -1,9 +1,7 @@
 {
-  "subtitle": "Platforma ta de magazin online",
   "recommended": "Recomandat",
   "connect": "Conectează cu Edinio",
   "connecting": "Te trimitem la Edinio…",
-  "connect_desc": "Aprobi accesul din panoul Edinio, fără chei de copiat. Hontrio citește catalogul (exact ofertele trimise la Merchant Center) și comenzile cu sursa lor, ca să știe ce produse să promoveze și ce vânzări au adus reclamele.",
   "connect_note": "Hontrio nu primește datele personale ale cumpărătorilor și nu poate modifica nimic în magazin.",
   "platform_label": "Edinio · OAuth 2.0",
   "offers_synced": "Oferte sincronizate",
