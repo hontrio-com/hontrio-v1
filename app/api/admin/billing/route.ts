@@ -8,6 +8,8 @@ import { addDays, billingActive, DUE_DAYS, earliestStart, todayRo } from '@/lib/
 import { invoiceSeries, smartBillConfig } from '@/lib/billing/smartbill'
 import { billingConfig, computeStatement, issueStatement, parseStatement, startBilling, STATEMENT_COLUMNS, STORE_COLUMNS, type StoreRow } from '@/lib/billing/run'
 import { conversionDayOf, isConversionDay } from '@/lib/billing/statement'
+import { getClientIp } from '@/lib/security/rate-limit'
+import { logAdminAction, type AuditAction } from '@/lib/admin/audit'
 
 // =============================================
 // /api/admin/billing — facturarea, pentru administrator.
@@ -74,6 +76,9 @@ export async function POST(request: Request) {
   const supabase = createAdminClient()
   const today = todayRo()
   const str = (k: string) => (typeof body?.[k] === 'string' ? (body[k] as string).trim() : '')
+  // Fiecare acțiune reușită intră în jurnalul administratorilor
+  const audit = (kind: AuditAction, details: Record<string, unknown>, targetUserId?: string | null) =>
+    logAdminAction({ id: user.id, email: user.email }, kind, { details, targetUserId: targetUserId ?? null, ip: getClientIp(request) })
 
   try {
     if (action === 'start') {
@@ -81,18 +86,22 @@ export async function POST(request: Request) {
       if (!DAY_RE.test(start) || start < earliestStart(today)) return NextResponse.json({ error: t('billing.admin_err_start', { date: earliestStart(today) }) }, { status: 400 })
       const cfg = await billingConfig(supabase)
       if (billingActive(cfg.start_date, today)) return NextResponse.json({ error: t('billing.admin_err_already_active') }, { status: 400 })
-      return NextResponse.json(await startBilling(supabase, start, user.id))
+      const started = await startBilling(supabase, start, user.id)
+      await audit('billing_start', { start_date: start })
+      return NextResponse.json(started)
     }
 
     if (action === 'stop') {
       const cfg = await billingConfig(supabase)
       if (billingActive(cfg.start_date, today)) return NextResponse.json({ error: t('billing.admin_err_already_active') }, { status: 400 })
       await supabase.from('billing_config').update({ start_date: null, updated_at: new Date().toISOString(), updated_by: user.id }).eq('id', 1)
+      await audit('billing_stop', {})
       return NextResponse.json({ ok: true })
     }
 
     if (action === 'unsuspend') {
-      await supabase.from('stores').update({ billing_suspended_at: null }).eq('id', str('store_id'))
+      const { data: unsuspended } = await supabase.from('stores').update({ billing_suspended_at: null }).eq('id', str('store_id')).select('user_id, store_name, store_url')
+      await audit('billing_unsuspend', { store_id: str('store_id'), store: unsuspended?.[0]?.store_name || unsuspended?.[0]?.store_url || null }, unsuspended?.[0]?.user_id as string | undefined)
       return NextResponse.json({ ok: true })
     }
 
@@ -130,6 +139,7 @@ export async function POST(request: Request) {
           status: statement.amount > 0 ? (s.status === 'free' ? 'pending' : s.status) : 'free', updated_at: new Date().toISOString(),
         }).eq('id', s.id)
       }
+      await audit('billing_exclude', { order_id: orderId, reason })
       return NextResponse.json({ ok: true })
     }
 
@@ -141,6 +151,7 @@ export async function POST(request: Request) {
     if (action === 'retry') {
       if (row.status !== 'error' && row.status !== 'needs_profile' && row.status !== 'pending') return NextResponse.json({ error: t('api.invalid_request') }, { status: 400 })
       const status = await issueStatement(supabase, row, smartBillConfig(), today)
+      await audit('billing_retry', { statement_id: row.id, period: row.period, result: status }, row.user_id)
       return NextResponse.json({ status })
     }
 
@@ -158,11 +169,13 @@ export async function POST(request: Request) {
         // Nu există în SmartBill: se poate emite din nou
         await supabase.from('billing_statements').update({ status: 'error', updated_at: new Date().toISOString() }).eq('id', row.id)
       }
+      await audit('billing_resolve', { statement_id: row.id, period: row.period, series: series || null, number: number || null }, row.user_id)
       return NextResponse.json({ ok: true })
     }
 
     if (action === 'void') {
       await supabase.from('billing_statements').update({ status: 'void', updated_at: new Date().toISOString() }).eq('id', row.id)
+      await audit('billing_resolve', { statement_id: row.id, period: row.period, voided: true }, row.user_id)
       return NextResponse.json({ ok: true })
     }
 

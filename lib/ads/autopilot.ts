@@ -21,6 +21,7 @@ import { alertBudgetSpent, alertLossStop, alertPilotBlocked, alertProposals, ale
 import { loadPlanContext, STORE_PLAN_COLUMNS, type PlanContext, type PlanStore } from '@/lib/campaigns/context'
 import { brandTerms } from '@/lib/campaigns/plan'
 import { syncMerchant, type MerchantLabels } from '@/lib/merchant/sync'
+import { pilotPausedFor } from '@/lib/admin/pilot-pause'
 
 // =============================================
 // Pilotul, o trecere pe magazin (cronul, o dată pe zi pe magazin):
@@ -196,11 +197,15 @@ export async function runAutopilot(storeId: string, opts: { deadline?: number; f
     return transient ? retry(note, error) : finish(note, error)
   }
 
+  // Oprirea de urgență (pentru toți, pentru acest cont sau cont suspendat): pilotul doar citește cifrele,
+  // fără nicio schimbare în Google Ads sau în Merchant Center (lib/admin/pilot-pause.ts)
+  const paused = (await pilotPausedFor(supabase, store.user_id)) !== null
+
   const account = await storeAdsAccount(supabase, store.user_id, store.google_ads_customer_id)
   // Merchant Center merge și fără cont Google Ads ales (stările ofertelor ajută și înainte de lansare)
   if (!account) {
-    await runMerchant(supabase, store, null, null, opts.deadline)
-    return finish('no_account')
+    if (!paused) await runMerchant(supabase, store, null, null, opts.deadline)
+    return finish(paused ? 'paused' : 'no_account')
   }
 
   let token: string
@@ -237,7 +242,7 @@ export async function runAutopilot(storeId: string, opts: { deadline?: number; f
     const env: ApplyEnv = { supabase, store, ctx: context, token, acc, campaigns }
 
     const flagged = new Set<string>()
-    const stops = lossStops(await campaignInputs(supabase, store, context, campaigns, google, yesterday, nowMs), context.plan.structure.loss_limit)
+    const stops = paused ? [] : lossStops(await campaignInputs(supabase, store, context, campaigns, google, yesterday, nowMs), context.plan.structure.loss_limit)
     for (const p of stops) {
       flagged.add(p.campaign_id!)
       await protect(env, p, storeName)
@@ -282,6 +287,9 @@ export async function runAutopilot(storeId: string, opts: { deadline?: number; f
         if (error) logError('autopilot', 'Termenii de căutare nu s-au salvat', { storeId, error: error.message })
       }
     }
+
+    // Pilotul oprit de echipă: cifrele zilei s-au citit; Merchant Center și bucla nu schimbă nimic
+    if (paused) return finish(`paused days=${days.length} products=${productDays.length}`) // i18n-ignore (rezumat tehnic)
 
     // Planul se socotește din nou doar dacă Merchant Center a schimbat ceva (stări, probleme): motivele
     // produselor depind de ele; cifrele pe produs le citește bucla direct din bază

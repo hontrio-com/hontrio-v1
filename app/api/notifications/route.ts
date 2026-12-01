@@ -7,14 +7,12 @@ import { getT } from '@/lib/i18n/server'
 
 // =============================================
 // GET   /api/notifications — notificările contului și anunțurile globale
-// POST  /api/notifications — trimite o notificare (doar admin)
 // PATCH /api/notifications — { notification_ids } sau { mark_all }: citite
 //   Fiecare om își marchează doar notificările lui; un anunț global se
 //   marchează citit doar pentru el (notification_reads), nu pentru toți.
 // =============================================
 
 const ROUTE = '/api/notifications'
-const VALID_TYPES = ['info', 'warning', 'success', 'error']
 
 type Supabase = ReturnType<typeof createAdminClient>
 
@@ -49,53 +47,6 @@ export async function GET() {
     const read = await readGlobals(supabase, userId, list.filter(n => n.is_global).map(n => String(n.id)))
     const notifications = list.map(n => (n.is_global ? { ...n, is_read: read.has(String(n.id)) } : n))
     return NextResponse.json({ notifications, unreadCount: notifications.filter(n => !n.is_read).length })
-  } catch {
-    return NextResponse.json({ error: t('api.internal_error') }, { status: 500 })
-  }
-}
-
-export async function POST(request: Request) {
-  const t = await getT()
-  try {
-    const session = await getServerSession(authOptions)
-    if (!session?.user?.id || session.user.role !== 'admin') return NextResponse.json({ error: t('api.forbidden') }, { status: 403 })
-    const adminId = session.user.id
-
-    const body = await request.json().catch(() => null) as Record<string, unknown> | null
-    const title = typeof body?.title === 'string' ? body.title.trim().slice(0, 200) : ''
-    const message = typeof body?.message === 'string' ? body.message.trim().slice(0, 2000) : ''
-    if (!title || !message) return NextResponse.json({ error: t('api.title_message_required') }, { status: 400 })
-    const type = typeof body?.type === 'string' && VALID_TYPES.includes(body.type) ? body.type : 'info'
-
-    const supabase = createAdminClient()
-    if (body?.is_global === true) {
-      const { data, error } = await supabase
-        .from('notifications')
-        .insert({ user_id: null, title, message, type, is_global: true, created_by: adminId })
-        .select()
-        .single()
-      if (error) {
-        logApiError(ROUTE, 500, 'Anunțul n-a putut fi trimis', { error: error.message })
-        return NextResponse.json({ error: t('api.notification_send_failed') }, { status: 500 })
-      }
-      return NextResponse.json({ notification: data, message: t('api.notification_sent_global') })
-    }
-
-    const targetId = typeof body?.user_id === 'string' ? body.user_id : ''
-    if (!targetId) return NextResponse.json({ error: t('api.user_id_missing') }, { status: 400 })
-    const { data: user } = await supabase.from('users').select('id').eq('id', targetId).maybeSingle()
-    if (!user) return NextResponse.json({ error: t('api.user_not_found') }, { status: 404 })
-
-    const { data, error } = await supabase
-      .from('notifications')
-      .insert({ user_id: targetId, title, message, type, is_global: false, created_by: adminId })
-      .select()
-      .single()
-    if (error) {
-      logApiError(ROUTE, 500, 'Notificarea n-a putut fi trimisă', { error: error.message })
-      return NextResponse.json({ error: t('api.notification_send_failed') }, { status: 500 })
-    }
-    return NextResponse.json({ notification: data, message: t('api.notification_sent') })
   } catch {
     return NextResponse.json({ error: t('api.internal_error') }, { status: 500 })
   }

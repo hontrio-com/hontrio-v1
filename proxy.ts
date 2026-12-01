@@ -6,6 +6,7 @@ import { MESSAGES } from '@/lib/i18n/dictionaries'
 import { createT, type TFunction } from '@/lib/i18n/translate'
 import { blockedWhileImpersonating, impersonationBlockedMessage } from '@/lib/auth/impersonation-rules'
 import { TERMS_VERSION } from '@/lib/auth/validation'
+import { ADMIN_MFA_COOKIE, mfaCookieValid, mfaRequiredMessage } from '@/lib/auth/admin-mfa'
 
 // ─── Hostname detection ──────────────────────────────────────────────────────
 // hontrio.com (no subdomain) → landing/marketing pages
@@ -165,6 +166,19 @@ export async function proxy(request: NextRequest) {
     if (token?.role !== 'admin') {
       if (pathname.startsWith('/api/')) return forbidden(request)
       return NextResponse.redirect(new URL('/dashboard', request.url))
+    }
+    // Verificarea în doi pași: fără codul din aplicație (cel mult de acum 12 ore), panoul nu se deschide.
+    // Pagina și ruta verificării sunt singurele care trec (lib/auth/admin-mfa.ts)
+    const mfaRoute = pathname === '/admin/mfa' || pathname === '/api/admin/mfa'
+    if (!mfaRoute && !mfaCookieValid(request.cookies.get(ADMIN_MFA_COOKIE)?.value, String(token.id), Number(token.sv) || 0)) {
+      if (pathname.startsWith('/api/')) {
+        const denied = forbidden(request, mfaRequiredMessage)
+        denied.headers.set('x-admin-mfa', 'required')
+        return denied
+      }
+      const verify = new URL('/admin/mfa', request.url)
+      verify.searchParams.set('next', `${pathname}${request.nextUrl.search}`)
+      return NextResponse.redirect(verify)
     }
   }
 

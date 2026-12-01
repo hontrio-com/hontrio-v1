@@ -118,7 +118,7 @@ export async function sendBillingEmail(userId: string, build: (t: TFunction, loc
     const t = tIn(account.locale)
     const mail = build(t, account.locale)
     const { sendEmail, emailWrapper, escHtml } = await import('@/lib/email')
-    return await sendEmail({ to: to || account.email, subject: mail.subject, html: emailWrapper(billingBody(mail, escHtml, t), account.locale) })
+    return await sendEmail({ to: to || account.email, subject: mail.subject, html: emailWrapper(billingBody(mail, escHtml, t), account.locale), kind: 'billing', userId })
   } catch (err) {
     logError('billing-email', 'E-mailul facturării nu s-a trimis', { userId, error: err instanceof Error ? err.message : String(err) })
     return false

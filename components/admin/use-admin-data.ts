@@ -16,7 +16,16 @@ export function useAdminData<T>(url: string) {
   useEffect(() => {
     let alive = true
     fetch(url)
-      .then(r => (r.ok ? r.json() : null))
+      .then(r => {
+        // Verificarea în doi pași a expirat (12 ore): pagina ei, apoi înapoi aici
+        if (r.status === 403 && r.headers.get('x-admin-mfa') === 'required') {
+          // Navigare întreagă: proxy-ul citește din nou cookie-ul verificării
+          // eslint-disable-next-line @next/next/no-location-assign-relative-destination
+          window.location.assign(`/admin/mfa?next=${encodeURIComponent(window.location.pathname + window.location.search)}`)
+          return null
+        }
+        return r.ok ? r.json() : null
+      })
       .then(d => { if (alive) setData(d) })
       .catch(() => {})
       .finally(() => { if (alive) setLoading(false) })

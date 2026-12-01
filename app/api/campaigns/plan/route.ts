@@ -13,6 +13,7 @@ import { CAMPAIGN_COLUMNS, parseCampaign } from '@/lib/ads/listing'
 import { isExpired } from '@/lib/ads/schedule'
 import { AUDIT_FRESH_MS } from '@/lib/google/audit'
 import { getT } from '@/lib/i18n/server'
+import { pilotPausedFor } from '@/lib/admin/pilot-pause'
 import { storeDisplayName } from '@/lib/commerce/platforms'
 
 // =============================================
@@ -96,7 +97,7 @@ export async function GET() {
       connection_status: store.connection_status,
       last_sync_at: store.last_sync_at,
       // Ultima trecere a pilotului și, dacă n-a putut lucra, de ce (cheie de traducere salvată)
-      pilot: { synced_at: store.ads_synced_at, error: store.ads_sync_error },
+      pilot: { synced_at: store.ads_synced_at, error: store.ads_sync_error, paused: await pilotPausedFor(supabase, userId) },
     },
     plan: view.plan,
     audit: audit ? {

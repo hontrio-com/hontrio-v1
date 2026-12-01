@@ -1,4 +1,4 @@
-import { NextResponse } from 'next/server'
+import { NextResponse, after } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth/auth.config'
 import { createAdminClient } from '@/lib/supabase/admin'
@@ -6,6 +6,7 @@ import { rateLimitAsync } from '@/lib/security/rate-limit'
 import { parseAttachments, showAttachments } from '@/lib/tickets/attachments'
 import { logApiError } from '@/lib/logger'
 import { getT } from '@/lib/i18n/server'
+import { alertTicket } from '@/lib/admin/alerts'
 
 // =============================================
 // GET  /api/tickets — tichetele contului, cu atașamentele (linkuri semnate)
@@ -80,6 +81,8 @@ export async function POST(request: Request) {
       logApiError(ROUTE, 500, 'Tichetul n-a putut fi creat', { userId, error: error?.message ?? 'niciun rând' })
       return NextResponse.json({ error: t('api.ticket_create_failed') }, { status: 500 })
     }
+    // Echipa află imediat (răspunsul promis este în 24 de ore); e-mailul pleacă după răspuns
+    after(() => alertTicket({ id: String(ticket.id), subject: String(ticket.subject), user_id: userId }, 'new'))
     const [shown] = await showAttachments(supabase, [ticket.attachments])
     return NextResponse.json({ ticket: { ...ticket, attachments: shown } }, { status: 201 })
   } catch {

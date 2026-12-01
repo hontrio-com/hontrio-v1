@@ -33,10 +33,25 @@ export async function GET(request: Request) {
     const { data: tickets, count, error } = await query.order('updated_at', { ascending: false }).range(from, from + perPage - 1)
     if (error) return NextResponse.json({ error: t('api.tickets_load_failed') }, { status: 500 })
 
-    const [{ data: allTickets }, shown] = await Promise.all([
+    const since = new Date(Date.now() - 30 * 86_400_000).toISOString()
+    const [{ data: allTickets }, shown, { data: recent }] = await Promise.all([
       supabase.from('tickets').select('status'),
       showAttachments(supabase, (tickets ?? []).map(x => x.attachments)),
+      supabase.from('tickets').select('id, created_at').gte('created_at', since),
     ])
+    // Timpul până la primul răspuns al echipei, pe tichetele din ultimele 30 de zile care au primit răspuns
+    const recentIds = (recent ?? []).map(r => r.id as string)
+    const { data: adminReplies } = recentIds.length
+      ? await supabase.from('ticket_replies').select('ticket_id, created_at').eq('is_admin', true).in('ticket_id', recentIds)
+      : { data: [] }
+    const firstReply = new Map<string, number>()
+    for (const r of adminReplies ?? []) {
+      const at = Date.parse(String(r.created_at))
+      const id = String(r.ticket_id)
+      if (!firstReply.has(id) || at < firstReply.get(id)!) firstReply.set(id, at)
+    }
+    const waits = (recent ?? []).filter(r => firstReply.has(String(r.id))).map(r => firstReply.get(String(r.id))! - Date.parse(String(r.created_at)))
+    const stats = { answered_30d: waits.length, avg_first_reply_minutes: waits.length ? Math.round(waits.reduce((a, b) => a + b, 0) / waits.length / 60_000) : null }
     const statusCounts = {
       all: allTickets?.length || 0,
       open: allTickets?.filter(x => x.status === 'open').length || 0,
@@ -51,6 +66,7 @@ export async function GET(request: Request) {
       page,
       total_pages: Math.ceil((count || 0) / perPage),
       status_counts: statusCounts,
+      stats,
     })
   } catch {
     return NextResponse.json({ error: t('api.internal_error') }, { status: 500 })

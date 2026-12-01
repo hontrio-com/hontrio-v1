@@ -8,6 +8,7 @@ import { impersonationRefusal, impersonationToken, IMPERSONATION_MS } from '@/li
 import { createAdminClient } from '@/lib/supabase/admin'
 import { clientIp } from '@/lib/security/rate-limit'
 import { getT } from '@/lib/i18n/server'
+import { logAdminAction } from '@/lib/admin/audit'
 import { logApiError, logWarn } from '@/lib/logger'
 
 // =============================================
@@ -56,5 +57,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   const response = NextResponse.json({ ok: true, redirect: target.onboarding_completed ? '/dashboard' : '/onboarding' })
   if (!(await writeSession(response, token))) return NextResponse.json({ error: t('api.internal_error') }, { status: 500 })
   logWarn('admin/impersonate', 'Administratorul a intrat în contul unui client', { adminId: admin.id, userId: target.id })
+  await logAdminAction({ id: admin.id, email: admin.email }, 'impersonate_start', {
+    targetUserId: target.id, targetLabel: target.email, ip: clientIp(request.headers),
+  })
   return response
 }

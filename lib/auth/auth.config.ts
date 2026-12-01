@@ -117,6 +117,8 @@ export const authOptions: NextAuthOptions = {
         if (!profile) throw new Error('unavailable')
         // Abia după parola corectă: altfel s-ar afla ce adrese au cont
         if (!profile.email_verified_at) throw new Error('email_not_verified')
+        // Contul suspendat de echipă (panoul de administrare): nu intră, cu niciun fel de cont
+        if (profile.suspended_at) throw new Error('account_suspended')
 
         return {
           id: profile.id,
@@ -138,13 +140,14 @@ export const authOptions: NextAuthOptions = {
       if (!email || google?.email_verified !== true) return '/login?error=google_unverified'
 
       const supabase = createAdminClient()
-      const { data: existing, error } = await supabase.from('users').select('id, email_verified_at').eq('email', email).maybeSingle()
+      const { data: existing, error } = await supabase.from('users').select('id, email_verified_at, suspended_at').eq('email', email).maybeSingle()
       if (error) {
         logError('auth/google', 'Contul n-a putut fi citit', { error: error.message })
         return '/login?error=unavailable'
       }
 
       if (existing) {
+        if (existing.suspended_at) return '/login?error=account_suspended'
         user.id = existing.id
         if (!existing.email_verified_at) {
           // Un cont cu parolă neconfirmat: adresa e acum confirmată de Google, dar parola a putut-o
@@ -198,7 +201,7 @@ export const authOptions: NextAuthOptions = {
       if (user) {
         const { data, error } = await supabase.from('users').select(PROFILE_COLUMNS).eq('id', user.id).maybeSingle()
         const profile = data as Profile | null
-        if (error || !profile || !profile.email_verified_at) return signedOut()
+        if (error || !profile || !profile.email_verified_at || profile.suspended_at) return signedOut()
         const now = Date.now()
         Object.assign(token, profileToken(profile, account?.provider ?? 'credentials', now), { seenAt: now })
         await supabase.from('users').update({ last_seen_at: new Date(now).toISOString() }).eq('id', profile.id)
@@ -214,7 +217,7 @@ export const authOptions: NextAuthOptions = {
       const elapsed = Date.now() - (Number(token.refreshedAt) || 0)
       if (trigger === 'update' || elapsed > REFRESH_MS) {
         const { data, error } = await supabase.from('users')
-          .select('name, role, onboarding_completed, ui_locale, session_version, email_verified_at, terms_accepted_at, terms_version')
+          .select('name, role, onboarding_completed, ui_locale, session_version, email_verified_at, terms_accepted_at, terms_version, suspended_at')
           .eq('id', token.id)
           .maybeSingle()
         // Baza nu răspunde: sesiunea rămâne cum e (o pană nu scoate pe toată lumea din cont)
@@ -222,7 +225,8 @@ export const authOptions: NextAuthOptions = {
         const profile = data as Omit<Profile, 'id' | 'email'> | null
         // Cont șters, versiune schimbată sau adresă neconfirmată: sesiunea nu mai e valabilă.
         // Sesiunile de dinainte de versiuni n-au `sv`: contează ca 0
-        if (!profile || (profile.session_version ?? 0) !== (Number(token.sv) || 0) || !profile.email_verified_at) {
+        // Cont suspendat de echipă: sesiunea se închide la fel
+        if (!profile || (profile.session_version ?? 0) !== (Number(token.sv) || 0) || !profile.email_verified_at || profile.suspended_at) {
           return token.impersonator ? adminTokenBack(supabase, token, 'session') : signedOut()
         }
         token.name = profile.name || defaultName(profile.ui_locale)

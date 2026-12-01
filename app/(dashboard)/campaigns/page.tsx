@@ -227,6 +227,10 @@ function CampaignsView() {
       {header(tabs, { meta, actions })}
 
       {/* Pilotul n-a putut lucra (cont necitit, acces pierdut): oprirea de siguranță așteaptă */}
+      {/* Pilotul oprit de echipa Hontrio: nu schimbă nimic în cont, iar omul poate lucra din pagini */}
+      {data.store.pilot?.paused && (
+        <Callout tone="info" title={t('campaigns.pilot_paused_title')}>{t('campaigns.pilot_paused_body')}</Callout>
+      )}
       {pilotError && (
         <Callout tone="danger" title={t('campaigns.pilot_error_title')}>
           {translateStored(t, pilotError)} {t('campaigns.pilot_error_hint')}

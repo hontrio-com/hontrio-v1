@@ -20,7 +20,7 @@ export const IMPERSONATION_MS = 60 * 60 * 1000
 /** Versiunea Termenilor (lib/auth/validation.ts, TERMS_VERSION) care cuprinde accesul echipei pentru suport. */
 export const SUPPORT_ACCESS_TERMS_VERSION = '2026-11-22'
 
-export type ImpersonationRefusal = 'not_found' | 'self' | 'admin' | 'unverified' | 'terms'
+export type ImpersonationRefusal = 'not_found' | 'self' | 'admin' | 'unverified' | 'terms' | 'suspended'
 
 /** Contul a acceptat Termenii care permit accesul echipei Hontrio pentru suport. */
 export function allowsSupportAccess(termsVersion: string | null | undefined): boolean {
@@ -28,10 +28,11 @@ export function allowsSupportAccess(termsVersion: string | null | undefined): bo
 }
 
 /** De ce nu poate administratorul intra în cont (null = poate). */
-export function impersonationRefusal(adminId: string, target: Pick<Profile, 'id' | 'role' | 'email_verified_at' | 'terms_accepted_at' | 'terms_version'> | null): ImpersonationRefusal | null {
+export function impersonationRefusal(adminId: string, target: Pick<Profile, 'id' | 'role' | 'email_verified_at' | 'terms_accepted_at' | 'terms_version' | 'suspended_at'> | null): ImpersonationRefusal | null {
   if (!target) return 'not_found'
   if (target.id === adminId) return 'self'
   if (target.role === 'admin') return 'admin'
+  if (target.suspended_at) return 'suspended'
   if (!target.email_verified_at) return 'unverified'
   if (!target.terms_accepted_at || !allowsSupportAccess(target.terms_version)) return 'terms'
   return null

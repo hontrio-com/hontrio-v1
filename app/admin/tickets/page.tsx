@@ -21,6 +21,7 @@ import { useFormats } from '@/components/app/formats'
 import { useDebounced, useTimeAgo } from '@/components/app/time'
 import { ACCEPTED_FILES, AttachChip, AttachGallery, DropZone, MAX_FILES, useAttachments, type Attachment } from '@/components/app/attachments'
 import { UserAvatar } from '@/components/admin/parts'
+import { SavedReplies, TicketNotes, TicketTiming, duration, type TicketNote } from '@/components/admin/ticket-extras'
 
 // =============================================
 // Tichetele de suport: lista tuturor, cu filtre după status și căutare, și
@@ -39,7 +40,11 @@ type Reply = {
   attachments?: Attachment[]
 }
 /** Ce trimite GET /api/admin/tickets: o pagină, totalul cu filtrele alese și cifrele filelor. */
-type TicketsPage = { tickets?: Ticket[]; total?: number; total_pages?: number; status_counts?: Record<string, number> }
+type TicketsPage = {
+  tickets?: Ticket[]; total?: number; total_pages?: number; status_counts?: Record<string, number>
+  /** Timpul mediu până la primul răspuns al echipei, pe ultimele 30 de zile. */
+  stats?: { answered_30d: number; avg_first_reply_minutes: number | null }
+}
 
 const STATUSES = ['open', 'in_progress', 'resolved', 'closed']
 /** Ca în /api/admin/tickets. */
@@ -79,6 +84,8 @@ export default function AdminTicketsPage() {
 
   const [selected, setSelected] = useState<Ticket | null>(null)
   const [replies, setReplies] = useState<Reply[]>([])
+  const [notes, setNotes] = useState<TicketNote[]>([])
+  const [firstReplyAt, setFirstReplyAt] = useState<string | null>(null)
   const [replyText, setReplyText] = useState('')
   const [sending, setSending] = useState(false)
   const [sendError, setSendError] = useState('')
@@ -100,13 +107,32 @@ export default function AdminTicketsPage() {
   async function openTicket(ticket: Ticket) {
     setSelected(ticket)
     setReplies([])
+    setNotes([])
+    setFirstReplyAt(null)
     setSendError('')
     try {
       const res = await fetch(`/api/admin/tickets/${ticket.id}`)
       const data = await res.json()
       setReplies(data.replies ?? [])
+      setNotes(data.notes ?? [])
+      setFirstReplyAt(data.first_reply_at ?? null)
     } catch {}
   }
+
+  // Un link direct spre un tichet (?ticket=, din e-mailul de alertă sau din „Necesită atenție”) îl deschide
+  useEffect(() => {
+    const id = new URLSearchParams(window.location.search).get('ticket')
+    if (!id) return
+    let alive = true
+    fetch(`/api/admin/tickets/${id}`).then(r => (r.ok ? r.json() : null)).then(data => {
+      if (!alive || !data?.ticket) return
+      setSelected(data.ticket)
+      setReplies(data.replies ?? [])
+      setNotes(data.notes ?? [])
+      setFirstReplyAt(data.first_reply_at ?? null)
+    }).catch(() => {})
+    return () => { alive = false }
+  }, [])
 
   async function updateStatus(next: string) {
     if (!selected || updatingStatus || selected.status === next) return
@@ -134,6 +160,7 @@ export default function AdminTicketsPage() {
       const data = await res.json()
       if (res.ok) {
         setReplies(prev => [...prev, { ...data.reply, users: { name: t('admin.users_role_admin'), email: '' } }])
+        setFirstReplyAt(at => at ?? data.reply.created_at)
         setReplyText('')
         replyAtts.clear()
         // La primul răspuns, serverul trece tichetul „În lucru"
@@ -173,6 +200,7 @@ export default function AdminTicketsPage() {
               <Badge><Cat className="size-3" />{t(`admin.tickets_category_${selected.category in CATEGORY_ICON ? selected.category : 'general'}`)}</Badge>
               {priorityBadge(selected.priority)}
               <span title={when(selected.created_at)}>{ago(selected.created_at)}</span>
+              <TicketTiming createdAt={selected.created_at} firstReplyAt={firstReplyAt} status={selected.status} />
             </div>
           </div>
           <CardFooter className="flex-wrap">
@@ -200,12 +228,16 @@ export default function AdminTicketsPage() {
           <div ref={bottomRef} />
         </ol>
 
+        {/* Notele interne: doar echipa le vede */}
+        <TicketNotes ticketId={selected.id} notes={notes} onAdded={note => setNotes(list => [...list, note])} />
+
         <Card>
           <div className="space-y-3 p-4">
             <div className="flex flex-wrap items-center gap-2">
               <p className="text-[13px] font-semibold text-neutral-800">{t('admin.tickets_reply_as_admin')}</p>
               {selected.status === 'open' && <Badge tone="amber">{t('admin.tickets_will_become', { status: statusLabel('in_progress') })}</Badge>}
             </div>
+            <SavedReplies current={replyText} onInsert={text => setReplyText(prev => (prev.trim() ? `${prev}\n\n${text}` : text))} />
             <Textarea value={replyText} onChange={e => setReplyText(e.target.value)} placeholder={t('admin.tickets_reply_placeholder')} maxLength={5000} className="min-h-28"
               onKeyDown={e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) sendReply() }} />
             <DropZone onFiles={replyAtts.addFiles} disabled={replyAtts.pending.length >= MAX_FILES} accept={ACCEPTED} hint={t('admin.tickets_dropzone_hint', { max: MAX_FILES })} />
@@ -230,7 +262,11 @@ export default function AdminTicketsPage() {
   // ── Lista ──────────────────────────────────────────────────────────────────
   return (
     <FadeIn className="space-y-6">
-      <PageHeader title={t('admin.tickets_title')} description={t('admin.tickets_total', { count: list?.total ?? 0 })}
+      <PageHeader title={t('admin.tickets_title')}
+        description={<>
+          {t('admin.tickets_total', { count: list?.total ?? 0 })}
+          {listData?.stats?.avg_first_reply_minutes != null && <> · {t('admin.tickets_avg_reply', { time: duration(t, listData.stats.avg_first_reply_minutes), count: listData.stats.answered_30d })}</>}
+        </>}
         actions={(counts.open ?? 0) > 0 ? <Badge tone="brand" live>{t('admin.tickets_open_count', { count: counts.open })}</Badge> : undefined}>
         <PageTabs id="ticket-filter" value={status} onChange={v => { setStatus(v); setPage(1) }} items={[
           { value: 'all', label: t('common.all'), count: counts.all },

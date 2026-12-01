@@ -1,6 +1,7 @@
 import { timingSafeEqual } from 'node:crypto'
 import { NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
+import { beat } from '@/lib/admin/job-runs'
 import { log, logError } from '@/lib/logger'
 
 // =============================================
@@ -56,7 +57,8 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 }) // i18n-ignore (răspuns pentru Vercel)
   }
 
-  const deadline = Date.now() + 270_000
+  const startedAt = Date.now()
+  const deadline = startedAt + 270_000
   const timeLeft = () => Date.now() < deadline - START_MARGIN_MS
   const supabase = createAdminClient()
   const counts: Record<string, number> = {}
@@ -228,7 +230,26 @@ export async function GET(request: Request) {
     }
   })
 
+  // ─── 9. Jurnalele panoului de administrare ────────────────────────────────
+  // Rulările: 14 zile. E-mailurile: 180 de zile. Alertele rezolvate: 30 de zile.
+  // Jurnalul acțiunilor administratorilor: 2 ani (cine a făcut ce, pentru verificări).
+  await step('admin_logs', async () => {
+    const jobs = await supabase.from('job_runs').delete({ count: 'exact' }).lt('started_at', iso(14 * DAY_MS))
+    if (jobs.error) throw new Error(jobs.error.message)
+    add('job_runs', jobs.count)
+    const mails = await supabase.from('email_log').delete({ count: 'exact' }).lt('created_at', iso(180 * DAY_MS))
+    if (mails.error) throw new Error(mails.error.message)
+    add('email_log', mails.count)
+    const alerts = await supabase.from('admin_alerts').delete({ count: 'exact' }).lt('resolved_at', iso(30 * DAY_MS))
+    if (alerts.error) throw new Error(alerts.error.message)
+    add('admin_alerts', alerts.count)
+    const audit = await supabase.from('admin_audit_log').delete({ count: 'exact' }).lt('created_at', iso(730 * DAY_MS))
+    if (audit.error) throw new Error(audit.error.message)
+    add('admin_audit_log', audit.count)
+  })
+
   log('INFO', ROUTE, 'Curățenia zilnică', { counts, failed })
+  await beat('retention', startedAt, failed.length === 0, failed.length ? failed.join(', ').slice(0, 200) : 'ok')
   return NextResponse.json({ ok: failed.length === 0, counts, failed })
 }
 

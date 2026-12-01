@@ -548,5 +548,7 @@
   "st_terms_hint_few": "{{count}} căutări în ultimele 30 de zile, până pe {{to}}.",
   "st_terms_hint_other": "{{count}} de căutări în ultimele 30 de zile, până pe {{to}}.",
   "st_terms_none": "Încă nicio căutare. Google le raportează a doua zi după primele clicuri.",
-  "st_error": "Nu am putut citi cifrele campaniei. Încearcă din nou peste puțin timp."
+  "st_error": "Nu am putut citi cifrele campaniei. Încearcă din nou peste puțin timp.",
+  "pilot_paused_title": "Pilotul automat este oprit temporar",
+  "pilot_paused_body": "Echipa Hontrio a oprit pilotul pentru o verificare. Campaniile rulează în continuare așa cum sunt, cifrele se actualizează, iar tu poți lucra din pagini. Pilotul repornește când se termină verificarea."
 }

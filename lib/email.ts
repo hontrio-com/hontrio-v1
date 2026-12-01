@@ -1,4 +1,5 @@
 import { tFor } from '@/lib/i18n/server'
+import { createAdminClient } from '@/lib/supabase/admin'
 import type { Locale } from '@/lib/i18n/config'
 
 // Șabloanele primesc limba destinatarului și își iau textele din secțiunea
@@ -24,6 +25,26 @@ type EmailPayload = {
   to: string
   subject: string
   html: string
+  /** Ce fel de e-mail (pentru jurnalul e-mailurilor din panoul de administrare). */
+  kind?: string
+  /** Contul destinatarului, când se știe. */
+  userId?: string | null
+}
+
+/**
+ * Fiecare e-mail intră în email_log: cui, ce, cu ce rezultat și id-ul de la Resend (cu el, panoul
+ * de administrare întreabă mai târziu dacă a ajuns). Un jurnal care nu se scrie nu oprește nimic.
+ */
+async function logEmail(row: { to: string; subject: string; kind: string; userId: string | null; status: string; providerId?: string | null; error?: string | null }) {
+  try {
+    const { error } = await createAdminClient().from('email_log').insert({
+      to_email: row.to.slice(0, 320), subject: row.subject.slice(0, 300), kind: row.kind.slice(0, 40), user_id: row.userId,
+      status: row.status, provider_id: row.providerId ?? null, error: row.error ? row.error.slice(0, 500) : null,
+    })
+    if (error) console.error('[Email] Jurnalul e-mailurilor nu s-a scris:', error.message)
+  } catch (err) {
+    console.error('[Email] Jurnalul e-mailurilor a aruncat:', (err as Error).message)
+  }
 }
 
 /** Un e-mail gata de trimis: subiectul și corpul, în limba destinatarului. */
@@ -32,16 +53,18 @@ export type EmailContent = {
   html: string
 }
 
-export async function sendEmail({ to, subject, html }: EmailPayload): Promise<boolean> {
+export async function sendEmail({ to, subject, html, kind = 'other', userId = null }: EmailPayload): Promise<boolean> {
   if (!RESEND_API_KEY) {
     if (process.env.NODE_ENV !== 'production') {
       // Local, fără furnizor de e-mail: linkurile (confirmare, resetare) apar în consola
       // serverului, ca fluxurile de cont să poată fi încercate cap-coadă
       const links = [...html.matchAll(/href="([^"]+)"/g)].map(m => m[1].replace(/&amp;/g, '&')).filter(h => h.startsWith('http'))
+      await logEmail({ to, subject, kind, userId, status: 'local' })
       console.info(`[Email · dev] către ${to} · „${subject}”${links.length ? `\n  ${[...new Set(links)].join('\n  ')}` : ''}`)
       return true
     }
     console.warn('[Email] RESEND_API_KEY not set — email not sent')
+    await logEmail({ to, subject, kind, userId, status: 'failed', error: 'RESEND_API_KEY lipsește' }) // i18n-ignore (jurnal tehnic)
     return false
   }
   try {
@@ -55,12 +78,17 @@ export async function sendEmail({ to, subject, html }: EmailPayload): Promise<bo
       signal: AbortSignal.timeout(15000),
     })
     if (!res.ok) {
-      console.error('[Email] Resend error:', res.status, (await res.text().catch(() => '')).slice(0, 300))
+      const detail = (await res.text().catch(() => '')).slice(0, 300)
+      console.error('[Email] Resend error:', res.status, detail)
+      await logEmail({ to, subject, kind, userId, status: 'failed', error: `${res.status} ${detail}` })
       return false
     }
+    const sent = await res.json().catch(() => null) as { id?: string } | null
+    await logEmail({ to, subject, kind, userId, status: 'sent', providerId: sent?.id ?? null })
     return true
   } catch (err) {
     console.error('[Email] sendEmail error:', (err as Error).message)
+    await logEmail({ to, subject, kind, userId, status: 'failed', error: (err as Error).message })
     return false
   }
 }

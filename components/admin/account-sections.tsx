@@ -1,8 +1,9 @@
 'use client'
 
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { AlertTriangle, ChartLine, ExternalLink, Megaphone, Store } from 'lucide-react'
 import { useT } from '@/lib/i18n/context'
+import { cn } from '@/lib/utils'
 import { translateStored } from '@/lib/i18n/stored'
 import { Card, CardHeader } from '@/components/app/surface'
 import { DataRow } from '@/components/app/kpi'
@@ -14,6 +15,7 @@ import { EmptyState } from '@/components/app/feedback'
 import { day, type Formats } from '@/components/app/formats'
 import { useNow, useTimeAgo } from '@/components/app/time'
 import { useMoney } from '@/components/admin/money'
+import { AuditTable } from '@/components/admin/audit-list'
 import { platformName } from '@/lib/commerce/platforms'
 import type { AccountDetail, Period, StoreDetail } from '@/lib/admin/accounts'
 
@@ -110,7 +112,29 @@ export function AccountOverview({ data, f }: { data: AccountDetail; f: Formats }
 
 // ─── Magazinele ─────────────────────────────────────────────────────────────
 
-function StoreCard({ store: s, period, f }: { store: StoreDetail; period: Period; f: Formats }) {
+type Run = AccountDetail['runs'][number]
+
+/** Ultimele rulări ale sincronizării și ale pilotului pe un magazin (job_runs). */
+function StoreRuns({ runs }: { runs: Run[] }) {
+  const { t } = useT()
+  const ago = useTimeAgo()
+  if (!runs.length) return <p className="py-2 text-[12.5px] text-neutral-500">{t('admin.runs_none')}</p>
+  return (
+    <ul className="divide-y divide-neutral-100">
+      {runs.map(r => (
+        <li key={r.id} className="flex items-start justify-between gap-3 py-2 text-[12.5px]">
+          <span className="min-w-0">
+            <span className="block text-neutral-800">{t(`admin.runs_kind_${r.kind}`)} <span className="text-neutral-400">· {t(`admin.runs_trigger_${r.trigger}`)} · {ago(r.started_at)}</span></span>
+            {(r.error || r.note) && <span className={cn('block truncate', r.ok === false ? 'text-red-600' : 'text-neutral-500')}>{r.error ? translateStored(t, r.error) : r.note}</span>}
+          </span>
+          <Badge tone={r.ok === false ? 'red' : 'green'} dot>{t(r.ok === false ? 'admin.runs_failed' : 'admin.runs_ok')}</Badge>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+function StoreCard({ store: s, period, f, tools, runs }: { store: StoreDetail; period: Period; f: Formats; tools?: ReactNode; runs: Run[] }) {
   const { t } = useT()
   const money = useMoney()
   const when = useWhen(f)
@@ -167,14 +191,26 @@ function StoreCard({ store: s, period, f }: { store: StoreDetail; period: Period
           </Rows>
         </div>
       </div>
+      {/* Ce poate porni echipa acum, și ultimele rulări (cron, echipă, client) */}
+      <div className="border-t border-neutral-100 px-5 pb-4 pt-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Heading>{t('admin.runs_title')}</Heading>
+          {tools && <div className="flex flex-wrap gap-2">{tools}</div>}
+        </div>
+        <StoreRuns runs={runs.slice(0, 5)} />
+      </div>
     </Card>
   )
 }
 
-export function AccountStores({ data, period, f }: { data: AccountDetail; period: Period; f: Formats }) {
+export function AccountStores({ data, period, f, tools }: { data: AccountDetail; period: Period; f: Formats; tools?: (s: StoreDetail) => ReactNode }) {
   const { t } = useT()
   if (!data.stores.length) return <Card><EmptyState icon={<Store />} title={t('admin.acc_no_stores')} className="py-14" /></Card>
-  return <div className="space-y-4">{data.stores.map(s => <StoreCard key={s.id} store={s} period={period} f={f} />)}</div>
+  return (
+    <div className="space-y-4">
+      {data.stores.map(s => <StoreCard key={s.id} store={s} period={period} f={f} tools={tools?.(s)} runs={data.runs.filter(r => r.store_id === s.id)} />)}
+    </div>
+  )
 }
 
 // ─── Campaniile ─────────────────────────────────────────────────────────────
@@ -295,6 +331,35 @@ export function AccountActivity({ data, f }: { data: AccountDetail; f: Formats }
             </Table>
           </div>
         )}
+      </Card>
+
+      {/* Ce au făcut administratorii pe acest cont (jurnalul acțiunilor) */}
+      <Card className="overflow-hidden lg:col-span-2">
+        <CardHeader title={t('admin.audit_account_title')} description={t('admin.audit_account_hint')} />
+        {data.audit.length === 0
+          ? <p className="px-5 pb-5 pt-3 text-[13px] text-neutral-500">{t('admin.audit_account_none')}</p>
+          : <div className="mt-3"><AuditTable entries={data.audit} showTarget={false} /></div>}
+      </Card>
+
+      <Card>
+        <CardHeader title={t('admin.acc_emails_title')} />
+        <div className="px-5 pb-4 pt-2">
+          {data.emails.length === 0 ? <p className="py-2 text-[13px] text-neutral-500">{t('admin.acc_emails_none')}</p> : (
+            <ul className="divide-y divide-neutral-100">
+              {data.emails.map(e => (
+                <li key={e.id} className="flex items-center justify-between gap-3 py-2.5">
+                  <span className="min-w-0">
+                    <span className="block truncate text-[13px] text-neutral-800">{e.subject}</span>
+                    <span className="block text-[12px] text-neutral-400">{ago(e.created_at)} · {t.has(`admin.emails_kind_${e.kind}`) ? t(`admin.emails_kind_${e.kind}`) : e.kind}</span>
+                  </span>
+                  <Badge tone={e.status === 'failed' || e.status === 'bounced' || e.status === 'complained' ? 'red' : e.status === 'delivered' || e.status === 'opened' || e.status === 'clicked' ? 'green' : 'neutral'}>
+                    {t.has(`admin.emails_status_${e.status}`) ? t(`admin.emails_status_${e.status}`) : e.status}
+                  </Badge>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
       </Card>
 
       <Card>

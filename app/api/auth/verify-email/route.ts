@@ -99,7 +99,7 @@ export async function POST(request: Request) {
   // Bun venit abia acum, fără nimic scris de vizitator în e-mail
   if (!pending.email_verified_at) {
     const locale = accountLocale(pending.ui_locale)
-    after(() => sendEmail({ to: pending.email, ...buildWelcomeEmail(locale) }).then(() => undefined))
+    after(() => sendEmail({ to: pending.email, ...buildWelcomeEmail(locale), kind: 'welcome', userId: pending.id }).then(() => undefined))
   }
 
   // Pagina intră în cont cu adresa și parola pe care omul tocmai le-a dovedit

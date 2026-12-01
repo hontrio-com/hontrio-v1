@@ -1,10 +1,11 @@
-import { NextResponse } from 'next/server'
+import { NextResponse, after } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth/auth.config'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { rateLimitApi } from '@/lib/security/rate-limit'
 import { parseAttachments, showAttachments } from '@/lib/tickets/attachments'
 import { getT } from '@/lib/i18n/server'
+import { alertTicket } from '@/lib/admin/alerts'
 
 // =============================================
 // POST /api/tickets/{id}/replies — { message, attachments? }: răspunsul omului
@@ -31,7 +32,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     if (message.length > 5000) return NextResponse.json({ error: t('api.message_too_long') }, { status: 400 })
 
     const supabase = createAdminClient()
-    const { data: ticket } = await supabase.from('tickets').select('id, status').eq('id', id).eq('user_id', userId).maybeSingle()
+    const { data: ticket } = await supabase.from('tickets').select('id, status, subject').eq('id', id).eq('user_id', userId).maybeSingle()
     if (!ticket) return NextResponse.json({ error: t('api.ticket_not_found') }, { status: 404 })
     if (ticket.status === 'closed') return NextResponse.json({ error: t('api.ticket_closed') }, { status: 400 })
 
@@ -45,6 +46,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     const now = new Date().toISOString()
     await supabase.from('tickets').update(ticket.status === 'resolved' ? { status: 'open', updated_at: now } : { updated_at: now }).eq('id', id)
 
+    after(() => alertTicket({ id, subject: String(ticket.subject), user_id: userId }, 'reply'))
     const [shown] = await showAttachments(supabase, [reply.attachments])
     return NextResponse.json({ reply: { ...reply, attachments: shown } }, { status: 201 })
   } catch {

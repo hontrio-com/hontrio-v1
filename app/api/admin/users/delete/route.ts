@@ -5,6 +5,8 @@ import { createAdminClient } from '@/lib/supabase/admin'
 import { deleteAccount } from '@/lib/auth/delete-account'
 import { logApiError, logWarn } from '@/lib/logger'
 import { getT } from '@/lib/i18n/server'
+import { getClientIp } from '@/lib/security/rate-limit'
+import { logAdminAction, maskEmail } from '@/lib/admin/audit'
 
 // =============================================
 // POST /api/admin/users/delete — { user_id }: un admin șterge contul unui om
@@ -36,6 +38,10 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: t('api.user_delete_failed') }, { status: 500 })
     }
     logWarn(ROUTE, 'Cont șters de un admin', { userId, adminId })
+    // Contul nu mai există: jurnalul păstrează doar adresa pe jumătate ascunsă
+    await logAdminAction({ id: adminId, email: session.user.email }, 'account_delete', {
+      targetUserId: userId, targetLabel: maskEmail(user.email as string), ip: getClientIp(request),
+    })
     return NextResponse.json({ success: true, message: t('api.user_deleted', { email: user.email }) })
   } catch (err) {
     logApiError(ROUTE, 500, 'Eroare neașteptată', { error: (err as Error).message })

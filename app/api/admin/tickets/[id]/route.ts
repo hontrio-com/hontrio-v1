@@ -4,6 +4,7 @@ import { authOptions } from '@/lib/auth/auth.config'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { showAttachments } from '@/lib/tickets/attachments'
 import { getT } from '@/lib/i18n/server'
+import { logAdminAction } from '@/lib/admin/audit'
 
 // =============================================
 // GET   /api/admin/tickets/{id} — tichetul, cu răspunsurile și atașamentele
@@ -48,7 +49,12 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
     }
 
     const shown = await showAttachments(supabase, [found.attachments, ...replies.map(r => r.attachments)])
+    // Notele interne ale echipei (clientul nu le vede: stau în alt tabel) și primul răspuns al echipei
+    const { data: notes } = await supabase.from('admin_ticket_notes').select('id, author_email, body, created_at').eq('ticket_id', id).order('created_at')
+    const firstReply = replies.find(r => r.is_admin)?.created_at ?? null
     return NextResponse.json({
+      notes: notes ?? [],
+      first_reply_at: firstReply,
       ticket: { ...found, attachments: shown[0] },
       replies: replies.map((r, i) => ({
         ...r,
@@ -84,6 +90,9 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
 
     const { data: ticket, error } = await createAdminClient().from('tickets').update(updateData).eq('id', id).select().single()
     if (error) return NextResponse.json({ error: t('api.save_failed') }, { status: 500 })
+    await logAdminAction({ id: session.user.id, email: session.user.email }, 'ticket_update', {
+      targetUserId: (ticket?.user_id as string | undefined) ?? null, targetLabel: (ticket?.subject as string | undefined) ?? null, details: { ticket_id: id, ...updateData },
+    })
     return NextResponse.json({ ticket })
   } catch {
     return NextResponse.json({ error: t('api.internal_error') }, { status: 500 })

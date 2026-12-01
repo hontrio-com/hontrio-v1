@@ -1,6 +1,7 @@
 'use client'
 
 import { useMemo, useState } from 'react'
+import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { Activity, Bell, ChevronRight, Receipt, Search, ShoppingBag, Store, Users } from 'lucide-react'
 import { useT } from '@/lib/i18n/context'
@@ -17,7 +18,6 @@ import { useFormats } from '@/components/app/formats'
 import { useTimeAgo } from '@/components/app/time'
 import { useAdminData } from '@/components/admin/use-admin-data'
 import { LoadError, PageSkeleton, RefreshButton, UserAvatar } from '@/components/admin/parts'
-import { NotifyModal, sendNotification } from '@/components/admin/notify-modal'
 import { useMoney } from '@/components/admin/money'
 import { platformName } from '@/lib/commerce/platforms'
 import { addMoney } from '@/lib/admin/money'
@@ -31,7 +31,7 @@ import type { Balance } from '@/lib/admin/billing'
 // ale clienților (lib/admin/accounts.ts). Un rând deschide pagina contului.
 // =============================================
 
-type Filter = 'all' | 'campaigns' | 'no_store' | 'due' | 'admins'
+type Filter = 'all' | 'campaigns' | 'no_store' | 'due' | 'admins' | 'suspended' | `tag:${string}`
 type Sort = 'newest' | 'seen' | 'hontrio' | 'due'
 type Data = AccountsList & { balances?: Record<string, Balance> }
 
@@ -48,7 +48,6 @@ export default function AdminUsersPage() {
   const [search, setSearch] = useState('')
   const [filter, setFilter] = useState<Filter>('all')
   const [sort, setSort] = useState<Sort>('newest')
-  const [globalOpen, setGlobalOpen] = useState(false)
 
   const shown = useMemo(() => {
     const due = (a: AccountRow) => total(data?.balances?.[a.id]?.due ?? {})
@@ -59,7 +58,9 @@ export default function AdminUsersPage() {
         || (filter === 'campaigns' && a.campaigns.active > 0)
         || (filter === 'no_store' && a.stores.length === 0)
         || (filter === 'due' && due(a) > 0)
-        || (filter === 'admins' && a.role === 'admin')))
+        || (filter === 'admins' && a.role === 'admin')
+        || (filter === 'suspended' && a.suspended)
+        || (filter.startsWith('tag:') && a.tags.includes(filter.slice(4)))))
     const key = (a: AccountRow): number | string => sort === 'seen' ? a.last_seen_at ?? ''
       : sort === 'hontrio' ? total(a.d30.sales) : sort === 'due' ? due(a) : a.created_at
     return [...rows].sort((a, b) => { const x = key(a); const y = key(b); return x < y ? 1 : x > y ? -1 : 0 })
@@ -81,7 +82,8 @@ export default function AdminUsersPage() {
       <PageHeader title={t('admin.nav_users')} description={t('admin.accounts_description')}
         actions={<>
           <RefreshButton loading={loading} onClick={refresh} />
-          <Button variant="primary" onClick={() => setGlobalOpen(true)}><Bell />{t('admin.users_global_notification')}</Button>
+          {/* Anunțurile (către toți sau către o parte) pleacă din pagina lor */}
+          <Button asChild variant="primary"><Link href="/admin/broadcast"><Bell />{t('admin.users_global_notification')}</Link></Button>
         </>} />
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
@@ -99,7 +101,9 @@ export default function AdminUsersPage() {
       <div className="flex flex-col gap-2 sm:flex-row">
         <Input icon={<Search />} wrapperClassName="flex-1" value={search} onChange={e => setSearch(e.target.value)} placeholder={t('admin.accounts_search')} />
         <Select value={filter} onChange={e => setFilter(e.target.value as Filter)} wrapperClassName="sm:w-52" aria-label={t('admin.accounts_filter')}>
-          {(['all', 'campaigns', 'no_store', 'due', 'admins'] as const).map(v => <option key={v} value={v}>{t(`admin.accounts_filter_${v}`)}</option>)}
+          {(['all', 'campaigns', 'no_store', 'due', 'admins', 'suspended'] as const).map(v => <option key={v} value={v}>{t(`admin.accounts_filter_${v}`)}</option>)}
+          {/* Etichetele echipei, ca filtre */}
+          {[...new Set(data.accounts.flatMap(a => a.tags))].sort().map(tag => <option key={tag} value={`tag:${tag}`}>{t('admin.accounts_filter_tag', { tag })}</option>)}
         </Select>
         <Select value={sort} onChange={e => setSort(e.target.value as Sort)} wrapperClassName="sm:w-52" aria-label={t('admin.accounts_sort')}>
           {(['newest', 'seen', 'hontrio', 'due'] as const).map(v => <option key={v} value={v}>{t(`admin.accounts_sort_${v}`)}</option>)}
@@ -136,8 +140,12 @@ export default function AdminUsersPage() {
                             <span className="truncate">{a.name || t('admin.users_no_name')}</span>
                             {a.role === 'admin' && <Badge tone="brand" className="h-[18px] px-1 text-[10px]">{t('admin.users_role_admin')}</Badge>}
                             {!a.email_verified && <Badge tone="amber" className="h-[18px] px-1 text-[10px]">{t('admin.badge_unverified')}</Badge>}
+                            {a.suspended && <Badge tone="red" className="h-[18px] px-1 text-[10px]">{t('admin.acc_suspended')}</Badge>}
                           </p>
                           <p className="truncate text-[12px] text-neutral-500">{a.email}</p>
+                          {a.tags.length > 0 && (
+                            <p className="mt-1 flex flex-wrap gap-1">{a.tags.map(tag => <span key={tag} className="rounded-full bg-neutral-100 px-1.5 py-px text-[10.5px] font-medium text-neutral-600">{tag}</span>)}</p>
+                          )}
                         </div>
                       </div>
                     </Td>
@@ -175,13 +183,6 @@ export default function AdminUsersPage() {
         )}
       </Card>
 
-      {globalOpen && (
-        <NotifyModal onClose={() => setGlobalOpen(false)} title={t('admin.users_global_notification')}
-          description={<>{t('admin.users_global_desc_before')} <span className="font-medium text-neutral-700">{t('admin.users_global_desc_all')}</span> {t('admin.users_global_desc_after')}</>}
-          icon={<Bell />} titlePlaceholder={t('admin.users_global_title_placeholder')} messagePlaceholder={t('admin.users_global_message_placeholder')}
-          submitLabel={t('admin.users_send_to_all')}
-          onSend={n => sendNotification(t, { ...n, is_global: true }, t('admin.users_global_sent'))} />
-      )}
     </FadeIn>
   )
 }

@@ -14,6 +14,7 @@ const LOGIN_ERRORS: Record<string, string> = {
   rate_limited: 'auth.too_many_attempts',
   unavailable: 'auth.unavailable',
   google_unverified: 'auth.google_unverified',
+  account_suspended: 'auth.account_suspended',
 }
 
 function LoginContent() {

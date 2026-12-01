@@ -144,7 +144,7 @@ export async function sendPilotEmail(userId: string, build: (t: TFunction, local
     const mail = build(t, to.locale)
     // lib/email.ts aduce traducerea serverului (server-only): se încarcă doar aici, la trimitere
     const { sendEmail, emailWrapper, escHtml } = await import('@/lib/email')
-    return await sendEmail({ to: to.email, subject: mail.subject, html: emailWrapper(mailBody(mail, escHtml, t), to.locale) })
+    return await sendEmail({ to: to.email, subject: mail.subject, html: emailWrapper(mailBody(mail, escHtml, t), to.locale), kind: 'pilot', userId })
   } catch (err) {
     logError('pilot-email', 'E-mailul pilotului nu s-a trimis', { userId, error: err instanceof Error ? err.message : String(err) })
     return false

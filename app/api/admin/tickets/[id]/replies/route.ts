@@ -4,6 +4,7 @@ import { authOptions } from '@/lib/auth/auth.config'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { parseAttachments, showAttachments } from '@/lib/tickets/attachments'
 import { getT } from '@/lib/i18n/server'
+import { logAdminAction } from '@/lib/admin/audit'
 
 // =============================================
 // POST /api/admin/tickets/{id}/replies — { message, attachments? }: răspunsul
@@ -27,7 +28,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     if (message.length > 5000) return NextResponse.json({ error: t('api.message_too_long') }, { status: 400 })
 
     const supabase = createAdminClient()
-    const { data: ticket } = await supabase.from('tickets').select('id, status').eq('id', id).maybeSingle()
+    const { data: ticket } = await supabase.from('tickets').select('id, status, user_id, subject').eq('id', id).maybeSingle()
     if (!ticket) return NextResponse.json({ error: t('api.ticket_not_found') }, { status: 404 })
 
     const { data: reply, error } = await supabase
@@ -39,6 +40,10 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
 
     const now = new Date().toISOString()
     await supabase.from('tickets').update(ticket.status === 'open' ? { status: 'in_progress', updated_at: now } : { updated_at: now }).eq('id', id)
+
+    await logAdminAction({ id: userId, email: session.user.email }, 'ticket_reply', {
+      targetUserId: ticket.user_id as string, targetLabel: ticket.subject as string, details: { ticket_id: id },
+    })
 
     const [shown] = await showAttachments(supabase, [reply.attachments])
     return NextResponse.json({ reply: { ...reply, attachments: shown } }, { status: 201 })

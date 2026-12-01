@@ -10,12 +10,14 @@ import { createT } from '@/lib/i18n/translate'
 // =============================================
 
 /** Ce citim din users pentru sesiune. */
-export const PROFILE_COLUMNS = 'id, email, name, role, onboarding_completed, ui_locale, session_version, email_verified_at, terms_accepted_at, terms_version'
+export const PROFILE_COLUMNS = 'id, email, name, role, onboarding_completed, ui_locale, session_version, email_verified_at, terms_accepted_at, terms_version, suspended_at'
 
 export type Profile = {
   id: string; email: string; name: string | null; role: string | null; onboarding_completed: boolean | null
   ui_locale: string | null; session_version: number | null; email_verified_at: string | null; terms_accepted_at: string | null
   terms_version: string | null
+  /** Contul suspendat de echipă: nu mai poate intra (panoul de administrare). */
+  suspended_at?: string | null
 }
 
 /** Numele unui cont fără nume, în limba lui. */

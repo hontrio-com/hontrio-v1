@@ -4,6 +4,7 @@ import { logError } from '@/lib/logger'
 import { COMMERCE_PLATFORMS } from '@/lib/commerce/sync'
 import { refreshToday, runAutopilot } from '@/lib/ads/autopilot'
 import { safeEqual } from '@/lib/ads/schedule'
+import { beat, logRun } from '@/lib/admin/job-runs'
 
 // =============================================
 // Cron (din oră în oră): pilotul, o dată pe zi pe fiecare magazin al
@@ -37,19 +38,30 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 }) // i18n-ignore (răspuns pentru Vercel)
   }
 
-  const deadline = Date.now() + 270_000
+  const startedAt = Date.now()
+  const deadline = startedAt + 270_000
   const supabase = createAdminClient()
   const { data: connections, error: connError } = await supabase.from('google_connections').select('user_id').eq('status', 'active')
   if (connError) {
     logError('/api/cron/ads-sync', 'Nu am putut citi conexiunile Google', { error: connError.message })
+    await beat('ads-sync', startedAt, false, 'db')
     return NextResponse.json({ error: 'db' }, { status: 500 })
   }
-  const users = (connections ?? []).map(c => c.user_id)
-  if (!users.length) return NextResponse.json({ stores: 0, results: {} })
+  // Conturile suspendate de echipă nu trec deloc prin pilot (nici citirile)
+  const connected = (connections ?? []).map(c => c.user_id as string)
+  const { data: suspended } = connected.length
+    ? await supabase.from('users').select('id').in('id', connected).not('suspended_at', 'is', null)
+    : { data: [] }
+  const blocked = new Set((suspended ?? []).map(u => u.id as string))
+  const users = connected.filter(id => !blocked.has(id))
+  if (!users.length) {
+    await beat('ads-sync', startedAt, true, '0 magazine') // i18n-ignore (rezumat tehnic)
+    return NextResponse.json({ stores: 0, results: {} })
+  }
 
   const due = new Date(Date.now() - DUE_MS).toISOString()
   const { data: stores, error } = await supabase.from('stores')
-    .select('id')
+    .select('id, user_id')
     .in('user_id', users)
     .in('platform', [...COMMERCE_PLATFORMS])
     .or(`ads_synced_at.is.null,ads_synced_at.lt.${due}`)
@@ -57,6 +69,7 @@ export async function GET(request: Request) {
     .limit(50)
   if (error) {
     logError('/api/cron/ads-sync', 'Nu am putut citi magazinele', { error: error.message })
+    await beat('ads-sync', startedAt, false, 'db')
     return NextResponse.json({ error: 'db' }, { status: 500 })
   }
 
@@ -67,13 +80,16 @@ export async function GET(request: Request) {
     let first = true
     for (let s = queue.shift(); s; s = queue.shift()) {
       if (Date.now() > deadline - START_MARGIN_MS) { results[s.id] = 'skipped_time'; continue }
+      const runStart = Date.now()
       try {
         const r = await runAutopilot(s.id, { deadline: deadline - 30_000, first })
         results[s.id] = r.note
+        await logRun({ kind: 'autopilot', storeId: s.id, userId: s.user_id as string, trigger: 'cron', startedAt: runStart, ok: r.ok, note: r.note })
       } catch (err) {
         // Un magazin cu probleme nu oprește restul; se reîncearcă la ora următoare
         logError('/api/cron/ads-sync', 'Pilotul a eșuat pe un magazin', { storeId: s.id, error: err instanceof Error ? err.message : String(err) })
         results[s.id] = 'error'
+        await logRun({ kind: 'autopilot', storeId: s.id, userId: s.user_id as string, trigger: 'cron', startedAt: runStart, ok: false, error: err instanceof Error ? err.message : String(err) })
       }
       first = false
     }
@@ -87,7 +103,10 @@ export async function GET(request: Request) {
     .in('id', users).gte('last_seen_at', new Date(Date.now() - ACTIVE_OWNER_MS).toISOString())
   if (activeError) logError('/api/cron/ads-sync', 'Nu am putut citi cine folosește Hontrio acum', { error: activeError.message })
   const activeUsers = (active ?? []).map(u => u.id as string)
-  if (!activeUsers.length) return NextResponse.json({ stores: (stores ?? []).length, results, today })
+  if (!activeUsers.length) {
+    await beat('ads-sync', startedAt, true, `${(stores ?? []).length} magazine`) // i18n-ignore (rezumat tehnic)
+    return NextResponse.json({ stores: (stores ?? []).length, results, today })
+  }
   const { data: live, error: liveError } = await supabase.from('stores')
     .select('id, ad_campaigns!inner(id)')
     .in('user_id', activeUsers)
@@ -105,5 +124,6 @@ export async function GET(request: Request) {
       today[s.id] = 'error'
     }
   }
+  await beat('ads-sync', startedAt, true, `${(stores ?? []).length} magazine`) // i18n-ignore (rezumat tehnic)
   return NextResponse.json({ stores: (stores ?? []).length, results, today })
 }

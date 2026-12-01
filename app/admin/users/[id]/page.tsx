@@ -1,10 +1,10 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import Link from 'next/link'
 import { useParams, useRouter } from 'next/navigation'
 import { toast } from 'sonner'
-import { ArrowLeft, Bell, History, LayoutGrid, LogIn, Megaphone, Receipt, ShoppingBag, Store, Trash2, UserCheck } from 'lucide-react'
+import { ArrowLeft, Bell, History, LayoutGrid, LogIn, Megaphone, Play, Receipt, RefreshCw, ShoppingBag, Store, Trash2, UserCheck } from 'lucide-react'
 import { useSession } from 'next-auth/react'
 import { useT } from '@/lib/i18n/context'
 import { PageHeader } from '@/components/app/page-header'
@@ -24,6 +24,8 @@ import { NotifyModal, sendNotification } from '@/components/admin/notify-modal'
 import { useMoney } from '@/components/admin/money'
 import { AccountActivity, AccountCampaigns, AccountOverview, AccountStores } from '@/components/admin/account-sections'
 import { AccountBillingTab } from '@/components/admin/account-billing'
+import { AccountControls, accountAction } from '@/components/admin/account-controls'
+import { AccountNotes } from '@/components/admin/account-notes'
 import type { AccountDetail, Period } from '@/lib/admin/accounts'
 import type { AccountBilling } from '@/lib/admin/billing'
 import { allowsSupportAccess, type ImpersonationRefusal } from '@/lib/auth/impersonation-rules'
@@ -62,6 +64,12 @@ export default function AccountPage() {
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [deleteConfirm, setDeleteConfirm] = useState('')
   const [deleting, setDeleting] = useState(false)
+  // Magazinul pe care echipa vrea să ruleze pilotul acum (cere o confirmare: pilotul poate schimba campaniile)
+  const [pilotRun, setPilotRun] = useState<string | null>(null)
+
+  // Fila browserului poartă numele contului (nu doar „Cont”), ca mai multe conturi deschise să se deosebească
+  const accountTitle = data?.user ? `${data.user.name || data.user.email} | Hontrio` : null
+  useEffect(() => { if (accountTitle) document.title = accountTitle }, [accountTitle])
 
   if (loading && !data) return <PageSkeleton tiles={4} />
   if (!data?.user) return <LoadError />
@@ -72,7 +80,7 @@ export default function AccountPage() {
   const connected = data.stores.filter(s => s.connection_status === 'active').length
   const live = data.campaigns.filter(c => c.status === 'active').length
   // De ce nu se poate intra în cont (aceleași reguli ca serverul, lib/auth/impersonation-rules.ts)
-  const cannotEnter: ImpersonationRefusal | null = self ? 'self' : u.role === 'admin' ? 'admin' : !u.email_verified_at ? 'unverified'
+  const cannotEnter: ImpersonationRefusal | null = self ? 'self' : u.role === 'admin' ? 'admin' : u.suspended_at ? 'suspended' : !u.email_verified_at ? 'unverified'
     : !u.terms_accepted_at || !allowsSupportAccess(u.terms_version) ? 'terms' : null
 
   async function enter() {
@@ -87,6 +95,15 @@ export default function AccountPage() {
       toast.error(t('admin.impersonate_error'))
       setEntering(false)
     }
+  }
+
+  // Sincronizarea sau trecerea pilotului pe un magazin, pornite de echipă acum (scrise în jurnal și în rulări)
+  async function storeTool(action: 'sync_store' | 'run_autopilot', storeId: string) {
+    setBusy(`${action === 'sync_store' ? 'sync' : 'pilot'}-${storeId}`)
+    const r = await accountAction(u.id, { action, store_id: storeId })
+    setBusy('')
+    if (r.ok) toast.success(r.message || t('admin.acc_action_done')); else toast.error(r.message || t('admin.acc_action_failed'))
+    refresh()
   }
 
   async function changeRole(role: string) {
@@ -123,6 +140,9 @@ export default function AccountPage() {
         description={u.email}
         meta={<div className="flex flex-wrap gap-1.5">
           {u.role === 'admin' && <Badge tone="brand">{t('admin.users_role_admin')}</Badge>}
+          {u.suspended_at && <Badge tone="red" dot>{t('admin.acc_suspended')}</Badge>}
+          {u.autopilot_paused_at && <Badge tone="amber" dot>{t('admin.acc_pilot_paused')}</Badge>}
+          {u.admin_tags.map(tag => <Badge key={tag}>{tag}</Badge>)}
           {!u.email_verified_at && <Badge tone="amber">{t('admin.badge_unverified')}</Badge>}
           {!u.terms_accepted_at && <Badge tone="amber">{t('admin.acc_terms_missing')}</Badge>}
           {live > 0 && <Badge tone="green" dot live>{t('admin.badge_campaigns_live')}</Badge>}
@@ -160,10 +180,22 @@ export default function AccountPage() {
       ]} />
 
       {tab === 'overview' && <AccountOverview data={data} f={f} />}
-      {tab === 'stores' && <AccountStores data={data} period={period} f={f} />}
+      {tab === 'stores' && <AccountStores data={data} period={period} f={f} tools={s => (
+        <>
+          <Button size="sm" loading={busy === `sync-${s.id}`} disabled={!!busy || !!u.suspended_at} onClick={() => storeTool('sync_store', s.id)}>
+            {busy !== `sync-${s.id}` && <RefreshCw />}{t('admin.runs_sync_now')}
+          </Button>
+          <Button size="sm" loading={busy === `pilot-${s.id}`} disabled={!!busy || !!u.suspended_at} onClick={() => setPilotRun(s.id)}>
+            {busy !== `pilot-${s.id}` && <Play />}{t('admin.runs_pilot_now')}
+          </Button>
+        </>
+      )} />}
       {tab === 'campaigns' && <AccountCampaigns data={data} f={f} />}
       {tab === 'billing' && <AccountBillingTab data={billing.data} loading={billing.loading} f={f} />}
       {tab === 'activity' && <AccountActivity data={data} f={f} />}
+
+      {tab === 'overview' && <AccountNotes data={data} onChanged={refresh} />}
+      {tab === 'overview' && <AccountControls data={data} self={self} onChanged={refresh} />}
 
       {tab === 'overview' && (
         <Card>
@@ -196,6 +228,10 @@ export default function AccountPage() {
           submitLabel={t('admin.send_notification')}
           onSend={n => sendNotification(t, { ...n, user_id: u.id, is_global: false }, t('admin.users_notification_sent', { name: u.name || u.email }))} />
       )}
+
+      <ConfirmDialog open={!!pilotRun} onOpenChange={o => { if (!o) setPilotRun(null) }} tone="primary" title={t('admin.runs_pilot_confirm_title')}
+        description={t('admin.runs_pilot_confirm_desc')} confirmLabel={<><Play />{t('admin.runs_pilot_now')}</>}
+        onConfirm={() => { const id = pilotRun; setPilotRun(null); if (id) storeTool('run_autopilot', id) }} />
 
       <ConfirmDialog open={impersonate} onOpenChange={setImpersonate} tone="primary" title={t('admin.impersonate_title', { name: u.name || u.email })}
         description={t('admin.impersonate_description')} confirmLabel={<><LogIn />{t('admin.impersonate')}</>} loading={entering} onConfirm={enter}>

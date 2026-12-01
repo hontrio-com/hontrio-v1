@@ -11,8 +11,9 @@ import { Segmented } from '@/components/app/tabs'
 import { Modal } from '@/components/app/dialog'
 
 // =============================================
-// Fereastra unei notificări de la administrator, către un om sau către toți.
-// Se deschide de fiecare dată goală; trimiterea merge prin /api/notifications.
+// Fereastra unei notificări de la administrator, către un om. Se deschide de
+// fiecare dată goală; trimiterea merge prin /api/admin/notify (anunțurile către
+// mai mulți oameni pleacă din /admin/broadcast).
 // =============================================
 
 export function NotifyModal({ onClose, title, description, icon, titlePlaceholder, messagePlaceholder, submitLabel, onSend }: {
@@ -64,10 +65,10 @@ export function NotifyModal({ onClose, title, description, icon, titlePlaceholde
   )
 }
 
-/** Trimite o notificare (unui om sau tuturor); spune în colț dacă a mers. */
+/** Trimite o notificare unui om; spune în colț dacă a mers. */
 export async function sendNotification(t: TFunction, body: Record<string, unknown>, okMessage: string): Promise<boolean> {
   try {
-    const res = await fetch('/api/notifications', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    const res = await fetch('/api/admin/notify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
     const data = await res.json().catch(() => ({}))
     if (!res.ok) { toast.error(data.error || t('admin.notification_send_error')); return false }
     toast.success(okMessage)

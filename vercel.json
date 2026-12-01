@@ -21,6 +21,10 @@
     {
       "path": "/api/cron/billing",
       "schedule": "0 6 * * *"
+    },
+    {
+      "path": "/api/cron/watchdog",
+      "schedule": "*/15 * * * *"
     }
   ],
   "functions": {
@@ -40,6 +44,12 @@
       "maxDuration": 300
     },
     "app/api/cron/billing/route.ts": {
+      "maxDuration": 300
+    },
+    "app/api/cron/watchdog/route.ts": {
+      "maxDuration": 120
+    },
+    "app/api/admin/accounts/[id]/actions/route.ts": {
       "maxDuration": 300
     }
   }

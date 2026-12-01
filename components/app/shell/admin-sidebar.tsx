@@ -11,8 +11,12 @@ import { ADMIN_NAV, activeAdminItem } from '@/components/app/shell/admin-nav'
 // (designul Bezeno), cu drumul înapoi spre platformă în locul butonului negru.
 // =============================================
 
-export function AdminSidebar({ pathname, user, layoutId, onNavigate, onSearch, onClose }: {
+/** Numerele din meniu: ce necesită atenție și tichetele fără răspuns (GET /api/admin/counts). */
+export type AdminCounts = { attention: number; tickets: number; pilot_paused: boolean }
+
+export function AdminSidebar({ pathname, user, layoutId, onNavigate, onSearch, onClose, counts }: {
   pathname: string
+  counts?: AdminCounts | null
   user: { name: string; email: string }
   layoutId: string
   onNavigate: () => void
@@ -57,7 +61,8 @@ export function AdminSidebar({ pathname, user, layoutId, onNavigate, onSearch, o
             <div className="mb-2 px-3 text-[11px] font-semibold uppercase tracking-[0.12em] text-neutral-400">{t(g.label)}</div>
             <div className="flex flex-col gap-0.5">
               {g.items.map(item => (
-                <NavLink key={item.href} item={item} label={t(item.label)} active={current?.href === item.href} layoutId={layoutId} onNavigate={onNavigate} />
+                <NavLink key={item.href} item={item} label={t(item.label)} active={current?.href === item.href} layoutId={layoutId} onNavigate={onNavigate}
+                  badge={item.href === '/admin/attention' ? counts?.attention : item.href === '/admin/tickets' ? counts?.tickets : undefined} />
               ))}
             </div>
           </div>

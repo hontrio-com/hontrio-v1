@@ -523,5 +523,7 @@
   "st_terms_hint_one": "{{count}} search in the last 30 days, until {{to}}.",
   "st_terms_hint_other": "{{count}} searches in the last 30 days, until {{to}}.",
   "st_terms_none": "No searches yet. Google reports them the day after the first clicks.",
-  "st_error": "We couldn't load the campaign's figures. Please try again in a moment."
+  "st_error": "We couldn't load the campaign's figures. Please try again in a moment.",
+  "pilot_paused_title": "The autopilot is paused for now",
+  "pilot_paused_body": "The Hontrio team paused the autopilot for a check. Campaigns keep running as they are, figures keep updating, and you can keep working from the pages. The autopilot comes back on once the check is done."
 }

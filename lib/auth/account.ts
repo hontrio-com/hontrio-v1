@@ -1,5 +1,5 @@
 import { createAdminClient } from '@/lib/supabase/admin'
-import { buildVerifyEmail, sendEmail } from '@/lib/email'
+import { buildResetEmail, buildVerifyEmail, sendEmail } from '@/lib/email'
 import { isLocale, DEFAULT_LOCALE, type Locale } from '@/lib/i18n/config'
 import { logError } from '@/lib/logger'
 import { newToken } from './tokens'
@@ -47,5 +47,25 @@ export async function sendEmailVerification(supabase: Supabase, userId: string, 
     logError('auth/verify', 'Jetonul de confirmare n-a putut fi salvat', { userId, error: error.message })
     return false
   }
-  return sendEmail({ to: email, ...buildVerifyEmail(`${APP_URL}/api/auth/verify-email?token=${token}`, locale) })
+  return sendEmail({ to: email, ...buildVerifyEmail(`${APP_URL}/api/auth/verify-email?token=${token}`, locale), kind: 'verify', userId })
+}
+
+/** Cât rămâne valabil un link de resetare a parolei. */
+export const RESET_TTL_MS = 30 * 60 * 1000
+
+/**
+ * Un link nou de resetare a parolei (cererile vechi se șterg: un singur link valabil) și e-mailul cu el.
+ * Linkul duce la /api/auth/reset-password, care mută jetonul într-un cookie.
+ */
+export async function sendPasswordReset(supabase: Supabase, userId: string, email: string, locale: Locale): Promise<boolean> {
+  await supabase.from('password_reset_tokens').delete().eq('user_id', userId)
+  const { token, hash } = newToken()
+  const { error } = await supabase.from('password_reset_tokens').insert({
+    user_id: userId, token_hash: hash, expires_at: new Date(Date.now() + RESET_TTL_MS).toISOString(),
+  })
+  if (error) {
+    logError('auth/reset', 'Jetonul de resetare n-a putut fi salvat', { userId, error: error.message })
+    return false
+  }
+  return sendEmail({ to: email, ...buildResetEmail(`${APP_URL}/api/auth/reset-password?token=${token}`, locale), kind: 'password_reset', userId })
 }

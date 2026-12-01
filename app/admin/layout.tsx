@@ -5,10 +5,10 @@ import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { useSession } from 'next-auth/react'
 import { Drawer } from 'vaul'
-import { Menu } from 'lucide-react'
+import { AlertOctagon, Menu } from 'lucide-react'
 import { useT } from '@/lib/i18n/context'
 import { TooltipProvider } from '@/components/ui/tooltip'
-import { AdminSidebar } from '@/components/app/shell/admin-sidebar'
+import { AdminSidebar, type AdminCounts } from '@/components/app/shell/admin-sidebar'
 import { CommandMenu } from '@/components/app/shell/command-menu'
 import { useStores } from '@/components/app/shell/stores'
 import { Toaster } from '@/components/app/toaster'
@@ -31,6 +31,13 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
   const setMobileOpen = (open: boolean) => setMenuAt(open ? pathname : null)
   const [searchOpen, setSearchOpen] = useState(false)
   const { stores, active, choose } = useStores()
+  // Numerele din meniu și banda „pilot oprit”: se recitesc la fiecare pagină (fără verificarea în doi pași, nimic)
+  const [counts, setCounts] = useState<AdminCounts | null>(null)
+  useEffect(() => {
+    let alive = true
+    fetch('/api/admin/counts').then(r => (r.ok ? r.json() : null)).then(d => { if (alive) setCounts(d) }).catch(() => {})
+    return () => { alive = false }
+  }, [pathname])
 
   // ⌘K / Ctrl+K, de oriunde
   useEffect(() => {
@@ -51,7 +58,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
 
   const user = { name: session?.user?.name || t('settings.default_user'), email: session?.user?.email || '' }
   const sidebar = (layoutId: string, onNavigate: () => void, onClose?: () => void) => (
-    <AdminSidebar pathname={pathname} user={user} layoutId={layoutId} onNavigate={onNavigate} onClose={onClose}
+    <AdminSidebar pathname={pathname} user={user} layoutId={layoutId} onNavigate={onNavigate} onClose={onClose} counts={counts}
       onSearch={() => { setMobileOpen(false); setSearchOpen(true) }} />
   )
 
@@ -85,7 +92,17 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
         </Drawer.Root>
 
         <main className="min-w-0 flex-1 px-4 pb-16 pt-20 sm:px-6 lg:px-10 lg:pt-8">
-          <div className="mx-auto w-full max-w-6xl">{children}</div>
+          <div className="mx-auto w-full max-w-6xl">
+            {/* Oprirea de urgență a pilotului se vede pe toate paginile, cât timp este pornită */}
+            {counts?.pilot_paused && (
+              <Link href="/admin/health" className="mb-6 flex items-center gap-2.5 rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-[13px] font-medium text-red-800 transition-colors hover:bg-red-100">
+                <AlertOctagon className="size-4 shrink-0" />
+                <span className="flex-1">{t('admin.pilot_all_banner')}</span>
+                <span className="underline underline-offset-2">{t('admin.pilot_all_banner_link')}</span>
+              </Link>
+            )}
+            {children}
+          </div>
         </main>
 
         <CommandMenu open={searchOpen} onOpenChange={setSearchOpen} admin stores={stores} activeStoreId={active?.id ?? null} onChooseStore={choose} />

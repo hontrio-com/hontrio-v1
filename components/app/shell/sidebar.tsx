@@ -97,8 +97,10 @@ export function Sidebar(p: Props) {
   )
 }
 
-export function NavLink({ item, label, active, layoutId, onNavigate }: {
+export function NavLink({ item, label, active, layoutId, onNavigate, badge }: {
   item: NavItem; label: string; active: boolean; layoutId: string; onNavigate: () => void
+  /** Un număr lângă etichetă (în panoul de administrare: ce așteaptă). */
+  badge?: number
 }) {
   return (
     <Link href={item.href} onClick={onNavigate} aria-current={active ? 'page' : undefined}
@@ -110,7 +112,8 @@ export function NavLink({ item, label, active, layoutId, onNavigate }: {
       )}
       <item.icon className="relative size-[18px] shrink-0" strokeWidth={active ? 2.2 : 1.8} />
       <span className="relative truncate">{label}</span>
-      {active &&<span className="relative ml-auto size-1.5 rounded-full bg-black" />}
+      {!!badge && <span className="relative ml-auto rounded-full bg-black px-1.5 py-px font-mono text-[10.5px] font-semibold text-white">{badge > 99 ? '99+' : badge}</span>}
+      {active && !badge && <span className="relative ml-auto size-1.5 rounded-full bg-black" />}
     </Link>
   )
 }

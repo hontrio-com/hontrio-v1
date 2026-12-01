@@ -1,4 +1,5 @@
 import { createAdminClient } from '@/lib/supabase/admin'
+import { AUDIT_COLUMNS, toAuditEntry, type AuditEntry } from './audit-types'
 import { localToUtcIso, utcToLocal, ROMANIA_TZ } from '@/lib/commerce/time'
 import { addDays } from '@/lib/ads/schedule'
 import { readAll } from '@/lib/ads/read-all'
@@ -64,6 +65,10 @@ export type AccountRow = {
   campaigns: { active: number; total: number }
   /** Ultimele 30 de zile. */
   d30: HontrioSales
+  /** Etichetele echipei. */
+  tags: string[]
+  suspended: boolean
+  pilot_paused: boolean
 }
 
 export type AccountsList = {
@@ -71,7 +76,7 @@ export type AccountsList = {
   totals: { accounts: number; new_this_month: number; active_7d: number; stores: number; campaigns_active: number; d30: HontrioSales }
 }
 
-const USER_COLUMNS = 'id, email, name, role, created_at, last_seen_at, email_verified_at, terms_accepted_at, onboarding_completed'
+const USER_COLUMNS = 'id, email, name, role, created_at, last_seen_at, email_verified_at, terms_accepted_at, onboarding_completed, admin_tags, suspended_at, autopilot_paused_at'
 
 export async function listAccounts(supabase: Supabase, nowMs: number): Promise<AccountsList> {
   const [users, stores, connections, campaigns, sales] = await Promise.all([
@@ -113,6 +118,9 @@ export async function listAccounts(supabase: Supabase, nowMs: number): Promise<A
       })),
       campaigns: { active, total: ownCampaigns.filter(c => c.status !== 'removed').length },
       d30,
+      tags: Array.isArray(u.admin_tags) ? (u.admin_tags as unknown[]).map(String) : [],
+      suspended: !!u.suspended_at,
+      pilot_paused: !!u.autopilot_paused_at,
     }
   })
   return { accounts, totals }
@@ -145,6 +153,12 @@ export type AccountDetail = {
     id: string; email: string; name: string | null; role: string; created_at: string; last_seen_at: string | null
     email_verified_at: string | null; terms_accepted_at: string | null; terms_version: string | null
     onboarding_completed: boolean; ui_locale: string | null; active_store_id: string | null
+    /** Pilotul oprit de echipă doar pentru acest cont, și de ce. */
+    autopilot_paused_at: string | null; autopilot_paused_reason: string | null
+    /** Contul suspendat (nu mai poate intra), și de ce. */
+    suspended_at: string | null; suspended_reason: string | null
+    /** Etichetele echipei (doar în panou). */
+    admin_tags: string[]
   }
   /** Legătura cu Google, ca stare (fără contul Google). */
   google: { status: string; connected_at: string; last_error: string | null } | null
@@ -157,18 +171,26 @@ export type AccountDetail = {
   notifications: { id: string; title: string; type: string | null; is_read: boolean; created_at: string }[]
   /** Intrările administratorilor în acest cont („Conectare”), din admin_impersonations. */
   impersonations: { id: string; admin_email: string; started_at: string; expires_at: string; ended_at: string | null; ended_by: string | null }[]
+  /** Ce au făcut administratorii pe acest cont (jurnalul acțiunilor). */
+  audit: AuditEntry[]
+  /** Notele interne ale echipei. */
+  notes: { id: string; author_email: string | null; body: string; created_at: string }[]
+  /** Ultimele rulări ale sincronizării și ale pilotului pe magazinele contului. */
+  runs: { id: string; kind: string; store_id: string | null; trigger: string; started_at: string; finished_at: string | null; ok: boolean | null; note: string | null; error: string | null }[]
+  /** Ultimele e-mailuri trimise contului. */
+  emails: { id: string; kind: string; subject: string; status: string; created_at: string }[]
 }
 
 const STORE_COLUMNS = 'id, user_id, platform, store_name, store_url, connection_status, sync_status, last_sync_at, last_error, orders_count, currency, timezone, country, created_at, google_ads_customer_id, merchant_center_id, ads_synced_at, ads_sync_error, ads_today_at, billing_suspended_at'
 
 export async function accountDetail(supabase: Supabase, userId: string, nowMs: number): Promise<AccountDetail | null> {
   const { data: u } = await supabase.from('users')
-    .select('id, email, name, role, created_at, last_seen_at, email_verified_at, terms_accepted_at, terms_version, onboarding_completed, ui_locale, active_store_id')
+    .select('id, email, name, role, created_at, last_seen_at, email_verified_at, terms_accepted_at, terms_version, onboarding_completed, ui_locale, active_store_id, autopilot_paused_at, autopilot_paused_reason, suspended_at, suspended_reason, admin_tags')
     .eq('id', userId).maybeSingle()
   if (!u) return null
 
   const starts: Record<Period, string> = { month: periodStart('month', nowMs), d30: periodStart('d30', nowMs), all: periodStart('all', nowMs) }
-  const [storesRes, connRes, campaignsRes, groupsRes, actionsRes, proposalsRes, ticketsRes, notifRes, drafts, impRes, month, d30, all] = await Promise.all([
+  const [storesRes, connRes, campaignsRes, groupsRes, actionsRes, proposalsRes, ticketsRes, notifRes, drafts, impRes, auditRes, notesRes, runsRes, emailsRes, month, d30, all] = await Promise.all([
     supabase.from('stores').select(STORE_COLUMNS).eq('user_id', userId).order('created_at'),
     supabase.from('google_connections').select('status, last_error, created_at').eq('user_id', userId).maybeSingle(),
     supabase.from('ad_campaigns').select('id, store_id, name, type, status, stage, daily_budget, currency, launched_at, paused_reason, last_error, product_group_id')
@@ -180,6 +202,10 @@ export async function accountDetail(supabase: Supabase, userId: string, nowMs: n
     supabase.from('notifications').select('id, title, type, is_read, created_at').eq('user_id', userId).order('created_at', { ascending: false }).limit(10),
     supabase.from('ad_campaigns').select('store_id, mode').eq('user_id', userId).eq('status', 'draft'),
     supabase.from('admin_impersonations').select('id, admin_email, started_at, expires_at, ended_at, ended_by').eq('user_id', userId).order('started_at', { ascending: false }).limit(20),
+    supabase.from('admin_audit_log').select(AUDIT_COLUMNS).eq('target_user_id', userId).order('created_at', { ascending: false }).limit(20),
+    supabase.from('admin_account_notes').select('id, author_email, body, created_at').eq('user_id', userId).order('created_at', { ascending: false }).limit(50),
+    supabase.from('job_runs').select('id, kind, store_id, trigger, started_at, finished_at, ok, note, error').eq('user_id', userId).order('started_at', { ascending: false }).limit(20),
+    supabase.from('email_log').select('id, kind, subject, status, created_at').eq('user_id', userId).order('created_at', { ascending: false }).limit(10),
     storeSales(supabase, starts.month, userId),
     storeSales(supabase, starts.d30, userId),
     storeSales(supabase, starts.all, userId),
@@ -252,6 +278,9 @@ export async function accountDetail(supabase: Supabase, userId: string, nowMs: n
       email_verified_at: (u.email_verified_at as string | null) ?? null, terms_accepted_at: (u.terms_accepted_at as string | null) ?? null,
       terms_version: (u.terms_version as string | null) ?? null, onboarding_completed: !!u.onboarding_completed,
       ui_locale: (u.ui_locale as string | null) ?? null, active_store_id: (u.active_store_id as string | null) ?? null,
+      autopilot_paused_at: (u.autopilot_paused_at as string | null) ?? null, autopilot_paused_reason: (u.autopilot_paused_reason as string | null) ?? null,
+      suspended_at: (u.suspended_at as string | null) ?? null, suspended_reason: (u.suspended_reason as string | null) ?? null,
+      admin_tags: Array.isArray(u.admin_tags) ? (u.admin_tags as unknown[]).map(String) : [],
     },
     google: conn ? { status: String(conn.status), connected_at: String(conn.created_at), last_error: (conn.last_error as string | null) ?? null } : null,
     stores: storeDetails,
@@ -276,6 +305,17 @@ export async function accountDetail(supabase: Supabase, userId: string, nowMs: n
     impersonations: ((impRes.data ?? []) as Record<string, unknown>[]).map(i => ({
       id: String(i.id), admin_email: String(i.admin_email), started_at: String(i.started_at), expires_at: String(i.expires_at),
       ended_at: (i.ended_at as string | null) ?? null, ended_by: (i.ended_by as string | null) ?? null,
+    })),
+    audit: ((auditRes.data ?? []) as Record<string, unknown>[]).map(toAuditEntry),
+    notes: ((notesRes.data ?? []) as Record<string, unknown>[]).map(n => ({
+      id: String(n.id), author_email: (n.author_email as string | null) ?? null, body: String(n.body), created_at: String(n.created_at),
+    })),
+    runs: ((runsRes.data ?? []) as Record<string, unknown>[]).map(r => ({
+      id: String(r.id), kind: String(r.kind), store_id: (r.store_id as string | null) ?? null, trigger: String(r.trigger), started_at: String(r.started_at),
+      finished_at: (r.finished_at as string | null) ?? null, ok: (r.ok as boolean | null) ?? null, note: (r.note as string | null) ?? null, error: (r.error as string | null) ?? null,
+    })),
+    emails: ((emailsRes.data ?? []) as Record<string, unknown>[]).map(e => ({
+      id: String(e.id), kind: String(e.kind), subject: String(e.subject), status: String(e.status), created_at: String(e.created_at),
     })),
   }
 }

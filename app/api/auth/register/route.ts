@@ -38,7 +38,7 @@ async function register(name: string, email: string, password: string, locale: L
   if (existing?.email_verified_at) {
     // Un singur e-mail de acest fel pe zi pentru o adresă
     const rl = await rateLimitAsync(`register-exists:${email}`, 1, 24 * HOUR)
-    if (rl.success) await sendEmail({ to: email, ...buildAccountExistsEmail(accountLocale(existing.ui_locale, locale)) })
+    if (rl.success) await sendEmail({ to: email, ...buildAccountExistsEmail(accountLocale(existing.ui_locale, locale)), kind: 'account_exists' })
     return
   }
 

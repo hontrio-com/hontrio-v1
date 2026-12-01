@@ -29,7 +29,8 @@ export type CampaignsData = {
   store: {
     platform: string; supported: boolean; store_name?: string | null; currency?: string
     /** Ultima trecere a pilotului și, dacă n-a putut lucra (cont necitit, acces pierdut), de ce: cheie salvată. */
-    pilot?: { synced_at: string | null; error: string | null }
+    /** `paused`: pilotul oprit de echipă (pentru toți, doar pentru acest cont sau cont suspendat). */
+    pilot?: { synced_at: string | null; error: string | null; paused?: 'global' | 'account' | 'suspended' | null }
   } | null
   plan: Plan | null
   audit?: AuditData | null
