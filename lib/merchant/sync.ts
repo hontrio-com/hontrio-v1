@@ -62,7 +62,7 @@ export function feedLabelForStore(store: { merchant_feed_label: string | null; p
 }
 
 export type MerchantSyncResult =
-  | { ok: true; merchant_id: string; products: number; matched: number; pushed: number; removed: number; insights: string[] }
+  | { ok: true; merchant_id: string; products: number; matched: number; pushed: number; removed: number; insights: string[]; changed: number }
   | { ok: false; reason: 'no_store' | 'no_merchant' | 'google_not_connected' | 'denied' | 'failed' }
 
 type OfferRow = OfferRef & {
@@ -253,7 +253,9 @@ export async function syncMerchant(storeId: string, opts: { auditMerchantId?: st
   }
 
   try {
-    const products = await listProducts(token, merchantId)
+    // ⚠ Toate produsele: o listă tăiată (înainte, la 20.000) lăsa restul ofertelor fără ID-ul din
+    // Merchant Center, fără probleme și (în afară de Edinio) fără stare, deci afară din campanii
+    const { products, complete } = await listProducts(token, merchantId, { deadline: opts.deadline })
     const offers = await readOffers(supabase, storeId)
     const setup = storeSetup(store as never)
     const country = (setup?.feed.country || store.country || '').toUpperCase() || null
@@ -261,7 +263,8 @@ export async function syncMerchant(storeId: string, opts: { auditMerchantId?: st
 
     // 1. ID-ul din Merchant Center, problemele și (unde magazinul nu o spune) starea
     const setStatus = store.platform !== 'edinio'
-    const rows = offers.map(o => {
+    // Fără lista întreagă, o ofertă negăsită poate fi doar necitită: se scriu numai cele găsite
+    const rows = offers.filter(o => complete || matches.has(o.offer_id)).map(o => {
       const p = matches.get(o.offer_id)
       return {
         offer_id: o.offer_id,
@@ -270,9 +273,12 @@ export async function syncMerchant(storeId: string, opts: { auditMerchantId?: st
         google_status: p ? shoppingStatus(p, country) : null,
       }
     })
+    // Baza scrie doar ofertele la care s-a schimbat ceva și spune câte (migrations/042)
+    let changed = 0
     for (let i = 0; i < rows.length; i += 1000) {
-      const { error } = await supabase.rpc('commerce_set_merchant_data', { p_store_id: storeId, p_rows: rows.slice(i, i + 1000), p_set_status: setStatus })
+      const { data, error } = await supabase.rpc('commerce_set_merchant_data', { p_store_id: storeId, p_rows: rows.slice(i, i + 1000), p_set_status: setStatus })
       if (error) throw new Error(`commerce_set_merchant_data: ${error.message}`)
+      changed += Number(data) || 0
     }
 
     const matched = [...matches.values()]
@@ -355,7 +361,7 @@ export async function syncMerchant(storeId: string, opts: { auditMerchantId?: st
       merchant_error: null,
     }).eq('id', storeId)
 
-    return { ok: true, merchant_id: merchantId, products: products.length, matched: matches.size, pushed, removed, insights: insights.map(i => i.kind) }
+    return { ok: true, merchant_id: merchantId, products: products.length, matched: matches.size, pushed, removed, insights: insights.map(i => i.kind), changed }
   } catch (err) {
     if (err instanceof MerchantApiError) {
       const denied = err.httpStatus === 401 || err.httpStatus === 403

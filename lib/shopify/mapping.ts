@@ -65,7 +65,6 @@ export function offerRow(ctx: Ctx, v: ShopifyVariant, syncedAt: string): OfferRo
     brand: str(p.vendor),
     custom_labels: {},
     // Shopify nu știe ce face Google cu oferta; o aflăm din Merchant Center
-    google_status: null,
     source_updated_at: updated,
     synced_at: syncedAt,
   }

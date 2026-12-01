@@ -3,6 +3,8 @@ import { decrypt } from '@/lib/security/encryption'
 import { logError, logWarn } from '@/lib/logger'
 import { storedMessage } from '@/lib/i18n/stored'
 import type { Ctx } from '@/lib/commerce/rows'
+import type { CommerceSyncResult, SyncMode } from '@/lib/commerce/sync-types'
+import { dropUnseen, ordersDue, pendingLines, resetSeen, storeCounts, writeOffers, writeOrders } from '@/lib/commerce/write'
 import { ShopifyApi, ShopifyError, shopifyDate } from './api'
 import { lineRows, offerRow, orderRow, storeFields, type ShopifyStoreInfo } from './mapping'
 import type { ShopifyOrder, ShopifyVariant } from './types'
@@ -11,23 +13,22 @@ import type { ShopifyOrder, ShopifyVariant } from './types'
 // Shopify — sincronizarea catalogului și a comenzilor în modelul comun
 //
 // Completă (la conectare, o dată pe zi, la „Sincronizează acum"): toate
-// variantele și comenzile din ultimele 400 de zile (fără `read_all_orders`,
-// Shopify dă doar ultimele 60). Paginile merg pe cursor, în ordinea id-ului,
-// deci nu se decalează: ce n-a fost atins în toată trecerea nu mai există.
-// Un magazin mare continuă la rularea următoare (`stores.sync_cursor`).
+// variantele și (o dată pe săptămână, la conectare și la „Sincronizează acum")
+// comenzile din ultimele 400 de zile (fără `read_all_orders`, Shopify dă doar
+// ultimele 60). Paginile merg pe cursor, în ordinea id-ului, deci nu se
+// decalează: ce n-a fost văzut în toată trecerea nu mai există. Un magazin mare
+// continuă la rularea următoare (`stores.sync_cursor`). Se scrie doar ce s-a
+// schimbat (lib/commerce/write).
 //
 // Incrementală (cronul, la 15 minute): produsele modificate de la trecerea
 // anterioară, minus 5 minute, plus cele vândute între timp (stocul lor scade
 // fără ca produsul să pară modificat), și comenzile modificate.
 // =============================================
 
-export type SyncMode = 'incremental' | 'full'
+export type { SyncMode } from '@/lib/commerce/sync-types'
 
-export type SyncResult =
-  | { ok: true; mode: SyncMode; complete: boolean; offers: number; orders: number; offersTotal: number; ordersTotal: number }
-  | { ok: false; reason: 'not_found' | 'locked' | 'revoked' | 'failed'; message?: string }
-
-type Cursor = { pass_start: string; phase: 'products' | 'orders' | 'cleanup'; after: string | null }
+/** `orders`: trecerea recitește și comenzile (lipsă, la o trecere începută înainte de 01.12.2026 = da). */
+type Cursor = { pass_start: string; phase: 'products' | 'orders' | 'cleanup'; after: string | null; orders?: boolean }
 
 const OVERLAP_MS = 5 * 60_000
 // O sincronizare „agățată" (funcția a fost oprită de Vercel) se consideră moartă după atât
@@ -35,15 +36,13 @@ const LEASE_MS = 10 * 60_000
 const ORDER_WINDOW_DAYS = 400
 // Cât din istoric arată Shopify fără `read_all_orders` (60 de zile), cu o zi de siguranță
 const VISIBLE_DAYS = 59
-const UPSERT_CHUNK = 500
-// Id-urile ajung în filtre `in(...)` în adresa cererii către Supabase
-const ID_CHUNK = 100
 // Produse într-o căutare de variante („product_id:1 OR product_id:2 ...")
 const PRODUCTS_PER_QUERY = 25
 
 class DeadlineReached extends Error {}
 
 type Supabase = ReturnType<typeof createAdminClient>
+type Totals = { offers: number; orders: number; changes: number }
 /** Câmpurile la care Shopify poate refuza accesul; se încearcă din nou la fiecare trecere completă. */
 type Access = { country: boolean; orders: boolean }
 
@@ -58,22 +57,18 @@ function check(error: { message: string } | null) {
 }
 
 /** Ofertele unor variante; cele nelistate nu se scriu (curățenia le scoate). */
-async function saveVariants(supabase: Supabase, ctx: Ctx, variants: ShopifyVariant[]): Promise<number> {
+async function saveVariants(supabase: Supabase, ctx: Ctx, variants: ShopifyVariant[], track: boolean, t: Totals) {
   const syncedAt = new Date().toISOString()
   const rows = variants.map(v => offerRow(ctx, v, syncedAt)).filter(r => r !== null)
-  for (const chunk of chunks(rows, UPSERT_CHUNK)) {
-    const { error } = await supabase.from('commerce_offers').upsert(chunk, { onConflict: 'store_id,offer_id' })
-    check(error)
-  }
-  return rows.length
+  const w = await writeOffers(supabase, ctx.storeId, rows, { track })
+  t.offers += rows.length
+  t.changes += w.written + w.deleted
 }
 
 /** Toate variantele unor produse, apoi ce nu mai e ofertă la ele (variantă ștearsă, produs arhivat). */
-async function refreshProducts(api: ShopifyApi, supabase: Supabase, ctx: Ctx, productIds: string[], deadline: number): Promise<number> {
-  let saved = 0
+async function refreshProducts(api: ShopifyApi, supabase: Supabase, ctx: Ctx, productIds: string[], deadline: number, t: Totals) {
   for (const ids of chunks(productIds, PRODUCTS_PER_QUERY)) {
     if (Date.now() > deadline) throw new DeadlineReached()
-    const startedAt = new Date().toISOString()
     const variants: ShopifyVariant[] = []
     const query = ids.map(id => `product_id:${id}`).join(' OR ')
     for (let after: string | null = null; ;) {
@@ -82,49 +77,28 @@ async function refreshProducts(api: ShopifyApi, supabase: Supabase, ctx: Ctx, pr
       if (!page.hasNext) break
       after = page.endCursor
     }
-    saved += await saveVariants(supabase, ctx, variants)
-    const { error } = await supabase.from('commerce_offers').delete()
-      .eq('store_id', ctx.storeId).in('external_product_id', ids).lt('synced_at', startedAt)
-    check(error)
+    const syncedAt = new Date().toISOString()
+    const rows = variants.map(v => offerRow(ctx, v, syncedAt)).filter(r => r !== null)
+    const w = await writeOffers(supabase, ctx.storeId, rows, { unitColumn: 'external_product_id', units: ids })
+    t.offers += rows.length
+    t.changes += w.written + w.deleted
   }
-  return saved
 }
 
-/** Comenzile unei pagini, cu liniile lor. Întoarce și produsele vândute. */
-async function saveOrders(supabase: Supabase, ctx: Ctx, list: ShopifyOrder[]): Promise<{ saved: number; productIds: string[] }> {
+/** Comenzile unei pagini, cu liniile lor. Întoarce produsele vândute. */
+async function saveOrders(supabase: Supabase, ctx: Ctx, list: ShopifyOrder[], track: boolean, t: Totals): Promise<string[]> {
+  if (!list.length) return []
   const syncedAt = new Date().toISOString()
   const kept = list.map(o => ({ o, row: orderRow(ctx, o, syncedAt) }))
   // O comandă de test nu e vânzare
   const dropped = kept.filter(k => !k.row).map(k => k.o.legacyResourceId)
-  if (dropped.length) {
-    const { error } = await supabase.from('commerce_orders').delete().eq('store_id', ctx.storeId).in('external_id', dropped)
-    check(error)
-  }
   const valid = kept.filter(k => k.row)
-  if (!valid.length) return { saved: 0, productIds: [] }
-
-  const { data: saved, error } = await supabase.from('commerce_orders')
-    .upsert(valid.map(k => k.row!), { onConflict: 'store_id,external_id' })
-    .select('id, external_id')
-  check(error)
-  const idByExternal = new Map((saved ?? []).map(s => [s.external_id as string, s.id as string]))
-
-  const lines = valid.flatMap(({ o }) => {
-    const id = idByExternal.get(o.legacyResourceId)
-    return id ? lineRows(id, ctx.storeId, o, syncedAt) : []
-  })
-  for (const chunk of chunks(lines, UPSERT_CHUNK)) {
-    const { error: eUp } = await supabase.from('commerce_order_lines').upsert(chunk, { onConflict: 'order_id,position' })
-    check(eUp)
-  }
-  // Pozițiile scoase din comandă la o editare (comanda are acum mai puține linii)
-  for (const ids of chunks([...idByExternal.values()], ID_CHUNK)) {
-    const { error: eDel } = await supabase.from('commerce_order_lines').delete().in('order_id', ids).lt('synced_at', syncedAt)
-    check(eDel)
-  }
-
-  const productIds = [...new Set(valid.flatMap(({ o }) => (o.lineItems?.nodes ?? []).map(l => l.product?.legacyResourceId).filter((id): id is string => !!id)))]
-  return { saved: valid.length, productIds }
+  const w = await writeOrders(supabase, ctx.storeId, valid.map(({ o, row }) => ({
+    row: row!, lines: pendingLines(lineRows(row!.external_id, ctx.storeId, o, syncedAt)),
+  })), dropped, { track })
+  t.orders += valid.length
+  t.changes += w.written + w.lines + w.deleted
+  return [...new Set(valid.flatMap(({ o }) => (o.lineItems?.nodes ?? []).map(l => l.product?.legacyResourceId).filter((id): id is string => !!id)))]
 }
 
 async function readStoreInfo(api: ShopifyApi): Promise<ShopifyStoreInfo> {
@@ -132,21 +106,14 @@ async function readStoreInfo(api: ShopifyApi): Promise<ShopifyStoreInfo> {
   return { shop, scopes, locale }
 }
 
-async function countRows(supabase: Supabase, table: 'commerce_offers' | 'commerce_orders', storeId: string, syncedSince?: string): Promise<number> {
-  let q = supabase.from(table).select('id', { count: 'exact', head: true }).eq('store_id', storeId)
-  if (syncedSince) q = q.gte('synced_at', syncedSince)
-  const { count } = await q
-  return count ?? 0
-}
-
 export async function syncShopifyStore(
-  storeId: string, requestedMode: SyncMode, opts: { deadline?: number } = {},
-): Promise<SyncResult> {
+  storeId: string, requestedMode: SyncMode, opts: { deadline?: number; manual?: boolean } = {},
+): Promise<CommerceSyncResult> {
   const supabase = createAdminClient()
   const deadline = opts.deadline ?? Date.now() + 270_000
 
   const { data: store } = await supabase.from('stores')
-    .select('id, user_id, platform, store_url, api_key, currency, country, connection_status, products_watermark, orders_watermark, sync_cursor, platform_data')
+    .select('id, user_id, platform, store_url, api_key, currency, country, connection_status, products_watermark, orders_watermark, sync_cursor, platform_data, orders_full_sync_at, products_count, orders_count')
     .eq('id', storeId)
     .maybeSingle()
   if (!store || store.platform !== 'shopify' || !store.api_key) return { ok: false, reason: 'not_found' }
@@ -171,8 +138,13 @@ export async function syncShopifyStore(
     check(error)
   }
 
-  let offers = 0
-  let orders = 0
+  const t: Totals = { offers: 0, orders: 0, changes: 0 }
+  const totals = async () => {
+    if (!t.changes) return { offersTotal: Number(store.products_count) || 0, ordersTotal: Number(store.orders_count) || 0 }
+    const c = await storeCounts(supabase, storeId)
+    await supabase.from('stores').update({ products_count: c.offersTotal, orders_count: c.ordersTotal }).eq('id', storeId)
+    return c
+  }
   let pd = (store.platform_data ?? {}) as Record<string, unknown>
   const access: Access = { country: pd.order_country_access !== false, orders: pd.orders_access !== false }
   // Ce a aflat rularea despre drepturi rămâne pe magazin, ca rulările următoare să nu reîncerce degeaba
@@ -192,12 +164,13 @@ export async function syncShopifyStore(
       const known = Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== null))
       const { error } = await supabase.from('stores').update({ ...known, currency, platform_data }).eq('id', storeId)
       check(error)
-      await saveCursor({ pass_start: startedAt.toISOString(), phase: 'products', after: null })
+      await resetSeen(supabase, storeId)
+      await saveCursor({ pass_start: startedAt.toISOString(), phase: 'products', after: null, orders: ordersDue(store, opts.manual) })
     }
     const ctx: Ctx = { storeId, userId: store.user_id, currency }
 
     /** Comenzile unui filtru, pagină cu pagină. Fără acces la comenzi, se trece mai departe. */
-    const eachOrders = async (query: string, from: string | null, onPage: (r: { saved: number; productIds: string[] }, next: string | null) => Promise<void>) => {
+    const eachOrders = async (query: string, from: string | null, track: boolean, onPage: (productIds: string[], next: string | null) => Promise<void>) => {
       if (!access.orders) return
       for (let after = from; ;) {
         if (Date.now() > deadline) throw new DeadlineReached()
@@ -214,9 +187,8 @@ export async function syncShopifyStore(
           throw err
         }
         if (page.countryDenied) access.country = false
-        const res = await saveOrders(supabase, ctx, page.items)
-        orders += res.saved
-        await onPage(res, page.hasNext ? page.endCursor : null)
+        const productIds = await saveOrders(supabase, ctx, page.items, track, t)
+        await onPage(productIds, page.hasNext ? page.endCursor : null)
         if (!page.hasNext) return
         after = page.endCursor
       }
@@ -224,44 +196,41 @@ export async function syncShopifyStore(
 
     if (mode === 'full') {
       const c = cursor!
+      const withOrders = c.orders !== false
       const windowStart = new Date(Date.parse(c.pass_start) - ORDER_WINDOW_DAYS * 86_400_000).toISOString()
 
       if (c.phase === 'products') {
         for (let after = c.after; ;) {
           if (Date.now() > deadline) throw new DeadlineReached()
           const page = await api.variants({ after })
-          offers += await saveVariants(supabase, ctx, page.items)
+          await saveVariants(supabase, ctx, page.items, true, t)
           if (!page.hasNext) break
           after = page.endCursor
           await saveCursor({ ...c, after })
         }
-        await saveCursor({ ...c, phase: 'orders', after: null })
+        await saveCursor({ ...c, phase: withOrders ? 'orders' : 'cleanup', after: null })
       }
 
       if (cursor!.phase === 'orders') {
-        await eachOrders(`created_at:>=${shopifyDate(windowStart)}`, cursor!.after, async (_, next) => {
+        await eachOrders(`created_at:>=${shopifyDate(windowStart)}`, cursor!.after, true, async (_, next) => {
           if (next) await saveCursor({ ...cursor!, after: next })
         })
         await saveCursor({ ...cursor!, phase: 'cleanup', after: null })
       }
 
-      // Curățenia: ce n-a fost atins în toată trecerea nu mai e în magazin.
-      // ⚠ O trecere care n-a văzut nimic nu șterge nimic: un răspuns ciudat ne-ar
-      // face să pierdem toate ofertele, cu alegerile omului cu tot
+      // Curățenia: ce n-a fost văzut în toată trecerea nu mai e în magazin.
+      // ⚠ O trecere care n-a văzut nimic nu șterge nimic (verificat în bază): un răspuns ciudat
+      // ne-ar face să pierdem toate ofertele, cu alegerile omului cu tot
       if (Date.now() > deadline) throw new DeadlineReached()
       const passStart = cursor!.pass_start
-      if (await countRows(supabase, 'commerce_offers', storeId, passStart) > 0) {
-        const { error } = await supabase.from('commerce_offers').delete().eq('store_id', storeId).lt('synced_at', passStart)
-        check(error)
-      }
+      t.changes += await dropUnseen(supabase, storeId, 'offer')
       // Comenzile doar cât le arată Shopify aplicației: istoricul mai vechi rămâne
-      const visibleStart = pd.all_orders === true ? windowStart
-        : new Date(Math.max(Date.parse(windowStart), Date.parse(passStart) - VISIBLE_DAYS * 86_400_000)).toISOString()
-      if (access.orders && await countRows(supabase, 'commerce_orders', storeId, passStart) > 0) {
-        const { error } = await supabase.from('commerce_orders').delete()
-          .eq('store_id', storeId).gte('placed_at', visibleStart).lt('synced_at', passStart)
-        check(error)
+      if (withOrders && access.orders) {
+        const visibleStart = pd.all_orders === true ? windowStart
+          : new Date(Math.max(Date.parse(windowStart), Date.parse(passStart) - VISIBLE_DAYS * 86_400_000)).toISOString()
+        t.changes += await dropUnseen(supabase, storeId, 'order', visibleStart)
       }
+      await resetSeen(supabase, storeId)
     } else {
       const since = (w: string) => shopifyDate(new Date(Date.parse(w) - OVERLAP_MS).toISOString())
       const changed = new Set<string>()
@@ -273,42 +242,38 @@ export async function syncShopifyStore(
         after = page.endCursor
       }
       // Produsele vândute: stocul lor s-a schimbat
-      await eachOrders(`updated_at:>${since(store.orders_watermark!)}`, null, async res => {
-        res.productIds.forEach(id => changed.add(id))
+      await eachOrders(`updated_at:>${since(store.orders_watermark!)}`, null, false, async productIds => {
+        productIds.forEach(id => changed.add(id))
       })
-      offers += await refreshProducts(api, supabase, ctx, [...changed], deadline)
+      await refreshProducts(api, supabase, ctx, [...changed], deadline, t)
     }
 
-    const [offersTotal, ordersTotal] = await Promise.all([
-      countRows(supabase, 'commerce_offers', storeId),
-      countRows(supabase, 'commerce_orders', storeId),
-    ])
+    const { offersTotal, ordersTotal } = await totals()
     const finishedAt = new Date().toISOString()
-    const watermark = mode === 'full' ? cursor!.pass_start : startedAt.toISOString()
+    const full = mode === 'full'
+    const ordersRead = !full || cursor!.orders !== false
+    const watermark = full ? cursor!.pass_start : startedAt.toISOString()
     const { error } = await supabase.from('stores').update({
       sync_status: 'active',
       connection_status: 'active',
       last_error: null,
       last_sync_at: finishedAt,
-      products_count: offersTotal,
-      orders_count: ordersTotal,
       products_watermark: watermark,
-      orders_watermark: watermark,
+      // O trecere completă fără comenzi lasă comenzile de unde le-a lăsat ultima lor citire
+      ...(ordersRead ? { orders_watermark: watermark } : {}),
       sync_cursor: null,
       platform_data: accessData(),
-      ...(mode === 'full' ? { last_full_sync_at: finishedAt } : {}),
+      ...(full ? { last_full_sync_at: finishedAt } : {}),
+      ...(full && ordersRead ? { orders_full_sync_at: finishedAt } : {}),
     }).eq('id', storeId)
     check(error)
-    return { ok: true, mode, complete: true, offers, orders, offersTotal, ordersTotal }
+    return { ok: true, mode, complete: true, offers: t.offers, orders: t.orders, offersTotal, ordersTotal, changes: t.changes }
   } catch (err) {
     if (err instanceof DeadlineReached) {
       // Poziția e deja salvată: rularea următoare continuă de acolo
       await supabase.from('stores').update({ sync_status: 'active', last_error: null, platform_data: accessData() }).eq('id', storeId)
-      const [offersTotal, ordersTotal] = await Promise.all([
-        countRows(supabase, 'commerce_offers', storeId),
-        countRows(supabase, 'commerce_orders', storeId),
-      ])
-      return { ok: true, mode, complete: false, offers, orders, offersTotal, ordersTotal }
+      const { offersTotal, ordersTotal } = await totals()
+      return { ok: true, mode, complete: false, offers: t.offers, orders: t.orders, offersTotal, ordersTotal, changes: t.changes }
     }
     if (err instanceof ShopifyError && err.code === 'unauthorized') {
       await supabase.from('stores').update({

@@ -71,19 +71,27 @@ export type McProduct = {
   }
 }
 
-/** Toate produsele procesate ale contului (după regulile și sursele suplimentare). */
-export async function listProducts(accessToken: string, accountId: string, max = 20_000): Promise<McProduct[]> {
+/**
+ * Toate produsele procesate ale contului (după regulile și sursele suplimentare).
+ * `complete` = s-au citit toate; fără timp destul (`deadline`), lista se oprește și
+ * cine o folosește nu trebuie să trateze produsele necitite ca lipsă din Merchant Center.
+ */
+export async function listProducts(
+  accessToken: string, accountId: string, opts: { deadline?: number } = {},
+): Promise<{ products: McProduct[]; complete: boolean }> {
   const all: McProduct[] = []
   let pageToken: string | undefined
   do {
+    // Ultima pagină cerută trebuie să încapă în timp (o pagină de 1.000 durează câteva secunde)
+    if (opts.deadline && Date.now() > opts.deadline - 20_000) return { products: all, complete: false }
     const data = await request<{ products?: McProduct[]; nextPageToken?: string }>(
       `products/v1/accounts/${accountId}/products`, accessToken,
       { query: { pageSize: '1000', ...(pageToken ? { pageToken } : {}) } },
     )
     all.push(...(data.products ?? []))
     pageToken = data.nextPageToken
-  } while (pageToken && all.length < max)
-  return all
+  } while (pageToken)
+  return { products: all, complete: true }
 }
 
 // ─── Sursele de date ─────────────────────────────────────────────────────────

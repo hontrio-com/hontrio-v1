@@ -12,6 +12,7 @@ import { readAllSoft } from '@/lib/ads/read-all'
 import { getT } from '@/lib/i18n/server'
 import { storeDisplayName } from '@/lib/commerce/platforms'
 import { resolvePeriod, type Period } from '@/lib/period'
+import { refreshIfStale } from '@/lib/commerce/refresh'
 
 type StoreRow = PlanStore & {
   sync_status: string | null; last_error: string | null; products_count: number | null; orders_count: number | null
@@ -55,6 +56,8 @@ export async function GET(request: Request) {
   const store = storeRes.data
   const setup = store ? storeSetup(store) : null
   const supported = !!setup
+  // Magazinul liniștit e întrebat rar: când omul deschide Hontrio, se citește în fundal
+  if (store && supported) refreshIfStale(store)
 
   let period: Period | null = null
   let overview: Record<string, unknown> | null = null
@@ -113,7 +116,8 @@ export async function GET(request: Request) {
     adsDaily = [...byDay.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([date, s]) => ({ date, ...rounded(s) }))
 
     const ov = ovRes.data as { current: unknown; previous: unknown; daily: unknown; sources: unknown; top?: unknown } | null
-    if (ov) overview = { current: ov.current, previous: ov.previous, daily: ov.daily, sources: ov.sources }
+    // Perioada de dinainte trece de cele 400 de zile păstrate: fără comparație (vezi lib/period)
+    if (ov) overview = { current: ov.current, previous: p.compare ? ov.previous : null, daily: ov.daily, sources: ov.sources }
 
     const top = (Array.isArray(ov?.top) ? ov.top : []) as { offer_id: string; units: number; revenue: number }[]
     if (top.length) {

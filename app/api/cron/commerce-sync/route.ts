@@ -11,8 +11,11 @@ import { COMMERCE_PLATFORMS, syncCommerceStore, type SyncMode } from '@/lib/comm
 // O trecere completă rămasă la jumătate (magazin mare) continuă oricum.
 //
 // Magazinele vin în ordinea în care le-a venit rândul (next_sync_at): după un
-// eșec, un magazin așteaptă tot mai mult, iar fiecare are cel mult PER_STORE_MS
-// din rulare. Așa unul care nu răspunde nu ține pe loc restul.
+// eșec, un magazin așteaptă tot mai mult, iar unul în care nu se schimbă nimic
+// e întrebat tot mai rar (lib/commerce/sync). Fiecare are cel mult PER_STORE_MS
+// din rulare, iar câteva se sincronizează deodată: o sincronizare mai mult
+// așteaptă magazinul decât lucrează, deci timpul funcției se folosește de
+// câteva ori mai bine. Așa unul care nu răspunde nu ține pe loc restul.
 // =============================================
 
 export const maxDuration = 300
@@ -22,6 +25,8 @@ const FULL_EVERY_MS = 24 * 60 * 60 * 1000
 const START_MARGIN_MS = 60_000
 // Cât poate lua un singur magazin dintr-o rulare
 const PER_STORE_MS = 90_000
+// Câte magazine se sincronizează deodată (fiecare cu platforma lui)
+const CONCURRENCY = 4
 
 export async function GET(request: Request) {
   if (!bearerMatches(request.headers.get('authorization'), process.env.CRON_SECRET)) {
@@ -49,15 +54,24 @@ export async function GET(request: Request) {
   }
 
   const results: Record<string, string> = {}
-  for (const s of stores ?? []) {
-    if (Date.now() > deadline - START_MARGIN_MS) { results[s.id] = 'skipped_time'; continue }
-    const full = !s.last_full_sync_at || Date.now() - new Date(s.last_full_sync_at).getTime() > FULL_EVERY_MS
-    const mode: SyncMode = full ? 'full' : 'incremental'
-    const r = await syncCommerceStore(s.id, s.platform, mode, { deadline: Math.min(deadline, Date.now() + PER_STORE_MS) })
-    results[s.id] = r.ok
-      ? `${r.mode}${r.complete ? '' : ' (continuă)'}: ${r.offers} oferte, ${r.orders} comenzi`
-      : r.reason
+  const queue = [...(stores ?? [])]
+  const worker = async () => {
+    for (let s = queue.shift(); s; s = queue.shift()) {
+      if (Date.now() > deadline - START_MARGIN_MS) { results[s.id] = 'skipped_time'; continue }
+      const full = !s.last_full_sync_at || Date.now() - new Date(s.last_full_sync_at).getTime() > FULL_EVERY_MS
+      const mode: SyncMode = full ? 'full' : 'incremental'
+      try {
+        const r = await syncCommerceStore(s.id, s.platform, mode, { deadline: Math.min(deadline, Date.now() + PER_STORE_MS) })
+        // i18n-ignore: rezumat tehnic pentru jurnalul cronului
+        results[s.id] = r.ok ? `${r.mode}${r.complete ? '' : ' (continuă)'}: ${r.offers} oferte, ${r.orders} comenzi, ${r.changes} schimbări` : r.reason
+      } catch (err) {
+        // Un magazin cu probleme nu oprește restul
+        logError('/api/cron/commerce-sync', 'Sincronizarea unui magazin a aruncat', { storeId: s.id, error: err instanceof Error ? err.message : String(err) })
+        results[s.id] = 'error'
+      }
+    }
   }
+  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, queue.length) }, worker))
 
   return NextResponse.json({ stores: (stores ?? []).length, results })
 }

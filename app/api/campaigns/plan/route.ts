@@ -7,7 +7,8 @@ import { isCommercePlatform } from '@/lib/commerce/sync'
 import { getActiveStore } from '@/lib/stores/active'
 import { MAIN_TYPES, MODES, planForPage, type MainType, type Mode } from '@/lib/campaigns/plan'
 import { groupPlanForPage } from '@/lib/campaigns/groups'
-import { loadPlanContext, STORE_PLAN_COLUMNS, type PlanStore } from '@/lib/campaigns/context'
+import { loadPlanContext, STORE_PLAN_COLUMNS, type PlanStore, type StoredAudit } from '@/lib/campaigns/context'
+import { planInputsKey, readPlanCache, writePlanCache } from '@/lib/campaigns/plan-cache'
 import { CAMPAIGN_COLUMNS, parseCampaign } from '@/lib/ads/listing'
 import { isExpired } from '@/lib/ads/schedule'
 import { AUDIT_FRESH_MS } from '@/lib/google/audit'
@@ -15,8 +16,10 @@ import { getT } from '@/lib/i18n/server'
 import { storeDisplayName } from '@/lib/commerce/platforms'
 
 // =============================================
-// GET   /api/campaigns/plan — planul, socotit acum din datele magazinului, cu
+// GET   /api/campaigns/plan — planul, socotit din datele magazinului, cu
 //       auditul contului, campaniile lansate, propunerile pilotului și jurnalul.
+//       Planul se socotește doar când s-a schimbat ceva din ce folosește; altfel
+//       vine gata calculat (lib/campaigns/plan-cache), dintr-un singur rând.
 //       Fără lista ofertelor (la un catalog mare, zeci de MB): cifrele sunt în
 //       `plan.summary`, iar ofertele se cer pe pagini (POST /api/campaigns/plan/offers).
 //       Fără cifrele campaniilor: ele țin de perioada aleasă în pagină
@@ -30,6 +33,9 @@ const MAX_DAILY_BUDGET = 1_000_000
 const JOURNAL = 30
 
 type Supabase = ReturnType<typeof createAdminClient>
+
+/** Ce din plan ține de catalog (partea scumpă), păstrat între deschideri. */
+type PlanView = { plan: ReturnType<typeof planForPage>; audit: StoredAudit | null; groups: ReturnType<typeof groupPlanForPage>[]; today: string }
 
 /** Planul e al magazinului activ al contului; eroarea ultimei treceri spune de ce pilotul n-a putut lucra. */
 function readStore(supabase: Supabase, userId: string) {
@@ -54,14 +60,23 @@ export async function GET() {
     return NextResponse.json({ store: { platform: store.platform, supported: false }, plan: null })
   }
 
-  const [{ context, errors }, campaignsRes, actionsRes] = await Promise.all([
-    loadPlanContext(supabase, userId, store),
+  // Cheia intrărilor se citește înainte de calcul: un plan socotit pe date schimbate între timp nu trece drept proaspăt
+  const key = await planInputsKey(supabase, store.id, store.timezone)
+  const [cached, campaignsRes, actionsRes] = await Promise.all([
+    readPlanCache<PlanView>(supabase, store.id, 'plan', key),
     supabase.from('ad_campaigns').select(`${CAMPAIGN_COLUMNS}, paused_reason, updated_at`).eq('store_id', store.id).in('status', ['active', 'paused', 'ended']).not('google_campaign_id', 'is', null).order('launched_at', { ascending: false }),
     supabase.from('ad_actions').select('id, ad_campaign_id, kind, params, reason, status, source, error, created_at, decided_at, applied_at')
       .eq('store_id', store.id).order('created_at', { ascending: false }).limit(JOURNAL + 20),
   ])
-  for (const error of errors) logApiError(ROUTE, 500, 'Eroare la citirea datelor magazinului', { userId, error })
-  if (!context) return NextResponse.json({ error: t('sync.products_read_failed') }, { status: 500 })
+  let view = cached
+  if (!view) {
+    const { context, errors } = await loadPlanContext(supabase, userId, store)
+    for (const error of errors) logApiError(ROUTE, 500, 'Eroare la citirea datelor magazinului', { userId, error })
+    if (!context) return NextResponse.json({ error: t('sync.products_read_failed') }, { status: 500 })
+    view = { plan: planForPage(context.plan), audit: context.audit, groups: context.groupPlans.map(groupPlanForPage), today: context.today }
+    // Un plan socotit cu o citire eșuată (ex. vânzările) nu se păstrează
+    if (!errors.length) await writePlanCache(supabase, store.id, 'plan', key, view)
+  }
 
   // Campaniile Hontrio lansate. Cifrele lor pe perioada aleasă vin din GET /api/campaigns/figures
   const campaignRows = (campaignsRes.data ?? []) as Record<string, unknown>[]
@@ -70,7 +85,7 @@ export async function GET() {
   const stateOf = new Map(campaignRows.map(r => [String(r.id), { paused_reason: (r.paused_reason as string | null) ?? null, updated_at: (r.updated_at as string | null) ?? null }]))
 
   const actions = actionsRes.data ?? []
-  const audit = context.audit
+  const audit = view.audit
 
   return NextResponse.json({
     store: {
@@ -83,7 +98,7 @@ export async function GET() {
       // Ultima trecere a pilotului și, dacă n-a putut lucra, de ce (cheie de traducere salvată)
       pilot: { synced_at: store.ads_synced_at, error: store.ads_sync_error },
     },
-    plan: planForPage(context.plan),
+    plan: view.plan,
     audit: audit ? {
       checked_at: audit.checked_at,
       fresh: Date.now() - Date.parse(audit.checked_at) < AUDIT_FRESH_MS,
@@ -102,8 +117,8 @@ export async function GET() {
     proposals: actions.filter(a => a.status === 'proposed' && !isExpired(a.created_at)),
     journal: actions.filter(a => a.status !== 'proposed').slice(0, JOURNAL),
     // Grupele omului, cu planul fiecăreia; ziua de azi a magazinului, pentru perioadele lor
-    groups: context.groupPlans.map(groupPlanForPage),
-    today: context.today,
+    groups: view.groups,
+    today: view.today,
   })
 }
 

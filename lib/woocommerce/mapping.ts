@@ -76,7 +76,6 @@ export function offerRows(ctx: Ctx, p: WooProduct, variations: WooVariation[], s
       ?? str(p.attributes?.find(a => BRAND_ATTRIBUTE.test(a.name))?.options?.[0]),
     custom_labels: {},
     // WooCommerce nu știe ce face Google cu oferta; o aflăm din Merchant Center
-    google_status: null,
     synced_at: syncedAt,
   }
   const mpn = metaValue(p.meta_data, MPN_KEYS)

@@ -92,7 +92,6 @@ export function offerRows(ctx: Ctx, p: GomagProduct, syncedAt: string, timeZone:
     brand: str(p.brand),
     custom_labels: {},
     // Gomag nu spune ce face Google cu produsul; aflăm din Merchant Center
-    google_status: null,
     source_updated_at: localToUtcIso(p.updated, timeZone),
     synced_at: syncedAt,
   }]

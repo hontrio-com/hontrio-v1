@@ -13,15 +13,23 @@ import { safeEqual } from '@/lib/ads/schedule'
 // cele mai vechi primele. O trecere care n-a ajuns la capăt (timpul cronului,
 // o eroare Google trecătoare) nu se socotește: magazinul revine la ora
 // următoare, primul la rând.
-// În timpul rămas, magazinele cu campanii pornite primesc cifrele de azi
-// (pe campanie și pe produs, două cereri la Google pe magazin), ca paginile
-// să nu aștepte trecerea zilnică.
+// Câteva magazine trec deodată: o trecere mai mult așteaptă Google decât
+// lucrează, deci timpul funcției se folosește de câteva ori mai bine.
+// În timpul rămas, magazinele cu campanii pornite ale oamenilor care folosesc
+// Hontrio acum primesc cifrele de azi (pe campanie și pe produs, două cereri la
+// Google pe magazin), ca paginile să nu aștepte trecerea zilnică. Cine nu se
+// uită nu are nevoie de ele din oră în oră: oprirea de siguranță judecă oricum
+// doar zilele încheiate, din trecerea zilnică.
 // =============================================
 
 export const maxDuration = 300
 
 const DUE_MS = 20 * 60 * 60 * 1000
 const START_MARGIN_MS = 60_000
+// Câte magazine trec deodată prin pilot
+const CONCURRENCY = 3
+// Omul „folosește Hontrio acum”: users.last_seen_at se scrie cel mult o dată pe oră
+const ACTIVE_OWNER_MS = 2 * 60 * 60 * 1000
 
 export async function GET(request: Request) {
   const cronSecret = process.env.CRON_SECRET
@@ -53,26 +61,36 @@ export async function GET(request: Request) {
   }
 
   const results: Record<string, string> = {}
-  let first = true
-  for (const s of stores ?? []) {
-    if (Date.now() > deadline - START_MARGIN_MS) { results[s.id] = 'skipped_time'; continue }
-    try {
-      const r = await runAutopilot(s.id, { deadline: deadline - 30_000, first })
-      results[s.id] = r.note
-    } catch (err) {
-      // Un magazin cu probleme nu oprește restul; se reîncearcă la ora următoare
-      logError('/api/cron/ads-sync', 'Pilotul a eșuat pe un magazin', { storeId: s.id, error: err instanceof Error ? err.message : String(err) })
-      results[s.id] = 'error'
+  const queue = [...(stores ?? [])]
+  // Primul magazin al fiecărui lucrător: dacă nici el nu încape, trecerea lui se socotește făcută (deadline_full)
+  const worker = async () => {
+    let first = true
+    for (let s = queue.shift(); s; s = queue.shift()) {
+      if (Date.now() > deadline - START_MARGIN_MS) { results[s.id] = 'skipped_time'; continue }
+      try {
+        const r = await runAutopilot(s.id, { deadline: deadline - 30_000, first })
+        results[s.id] = r.note
+      } catch (err) {
+        // Un magazin cu probleme nu oprește restul; se reîncearcă la ora următoare
+        logError('/api/cron/ads-sync', 'Pilotul a eșuat pe un magazin', { storeId: s.id, error: err instanceof Error ? err.message : String(err) })
+        results[s.id] = 'error'
+      }
+      first = false
     }
-    first = false
   }
+  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, queue.length) }, worker))
 
   // Cifrele de azi: și pentru magazinele trecute acum (trecerea zilnică citește doar până ieri), cele necitite
-  // de cel mai mult timp primele
+  // de cel mai mult timp primele; doar pentru oamenii care folosesc Hontrio acum
   const today: Record<string, string> = {}
+  const { data: active, error: activeError } = await supabase.from('users').select('id')
+    .in('id', users).gte('last_seen_at', new Date(Date.now() - ACTIVE_OWNER_MS).toISOString())
+  if (activeError) logError('/api/cron/ads-sync', 'Nu am putut citi cine folosește Hontrio acum', { error: activeError.message })
+  const activeUsers = (active ?? []).map(u => u.id as string)
+  if (!activeUsers.length) return NextResponse.json({ stores: (stores ?? []).length, results, today })
   const { data: live, error: liveError } = await supabase.from('stores')
     .select('id, ad_campaigns!inner(id)')
-    .in('user_id', users)
+    .in('user_id', activeUsers)
     .eq('ad_campaigns.status', 'active')
     .not('ad_campaigns.google_campaign_id', 'is', null)
     .order('ads_today_at', { ascending: true, nullsFirst: true })

@@ -8,6 +8,7 @@ import { getActiveStore } from '@/lib/stores/active'
 import { getT } from '@/lib/i18n/server'
 import { storeDisplayName } from '@/lib/commerce/platforms'
 import { likePattern } from '@/lib/campaigns/plan-store'
+import { refreshIfStale } from '@/lib/commerce/refresh'
 
 // =============================================
 // GET /api/catalog?days=30|90|365&quick=all|out|google_issue&q=&sort=sales|revenue|price|name&page=1&per_page=48
@@ -56,6 +57,8 @@ export async function GET(request: Request) {
 
   // Doar platformele mutate pe modelul comun au oferte de arătat
   const setup = storeSetup(store)
+  // Doar la prima pagină: răsfoitul paginilor nu mai pornește citiri
+  if (setup && page === 1) refreshIfStale(store)
   const storeOut = {
     id: store.id,
     platform: store.platform,

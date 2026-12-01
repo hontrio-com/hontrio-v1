@@ -11,12 +11,14 @@ import { merchantIdForStore, type BestSellerRow, type PriceCompetitivenessRow, t
 import { getT } from '@/lib/i18n/server'
 import { storeDisplayName } from '@/lib/commerce/platforms'
 import { campaignSalesCheck } from '@/lib/ads/campaign-sales'
+import { planInputsKey, readPlanCache, writePlanCache } from '@/lib/campaigns/plan-cache'
 
 // =============================================
 // GET /api/recommendations
 // Recomandările magazinului, calculate acum din modelul comun: setările care
 // blochează campaniile, contul Google Ads (auditul), ofertele care nu pot rula
-// la Google, stocul și piața (rapoartele din Merchant Center).
+// la Google, stocul și piața (rapoartele din Merchant Center). Se socotesc doar
+// când s-a schimbat ceva din ce folosesc (lib/campaigns/plan-cache).
 // =============================================
 
 const ROUTE = '/api/recommendations'
@@ -39,11 +41,19 @@ export async function GET() {
     return NextResponse.json({ store: { platform: store.platform, supported: false }, recommendations: [] })
   }
 
+  // Cheia intrărilor se citește înainte de calcul: un rezultat socotit pe date schimbate între timp nu trece drept proaspăt
+  const key = await planInputsKey(supabase, store.id, store.timezone)
+  const cached = await readPlanCache<{ store: Record<string, unknown>; recommendations: unknown[] }>(supabase, store.id, 'recommendations', key)
+  // Ultima sincronizare se schimbă la fiecare trecere, fără ca recomandările să se schimbe
+  if (cached) return NextResponse.json({ ...cached, store: { ...cached.store, last_sync_at: store.last_sync_at } })
+  let failed = false
+
   const [{ context, errors }, insightsRes, campaignSales] = await Promise.all([
     loadPlanContext(supabase, userId, store),
     supabase.from('merchant_insights').select('kind, rows').eq('store_id', store.id),
     campaignSalesCheck(supabase, store).catch(err => {
       logApiError(ROUTE, 500, 'Eroare la citirea vânzărilor din campanii', { userId, error: err instanceof Error ? err.message : String(err) })
+      failed = true
       return null
     }),
   ])
@@ -74,7 +84,7 @@ export async function GET() {
     },
   })
 
-  return NextResponse.json({
+  const body = {
     store: {
       platform: store.platform,
       supported: true,
@@ -85,5 +95,8 @@ export async function GET() {
       has_recent_sales: context.data.sales90.size > 0,
     },
     recommendations,
-  })
+  }
+  // Un rezultat socotit cu o citire eșuată nu se păstrează
+  if (!errors.length && !failed && !insightsRes.error) await writePlanCache(supabase, store.id, 'recommendations', key, body)
+  return NextResponse.json(body)
 }

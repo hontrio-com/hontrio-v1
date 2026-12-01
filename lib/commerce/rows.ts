@@ -15,7 +15,9 @@ export type OfferRow = {
   category: string | null; url: string | null; image_url: string | null
   price: number; compare_at_price: number | null; currency: string; available: boolean; stock: number | null
   sku: string | null; gtin: string | null; mpn: string | null; brand: string | null
-  custom_labels: Record<string, string>; google_status: string | null
+  custom_labels: Record<string, string>
+  /** Starea la Google. Lipsă = platforma nu o știe (o pune Merchant Center): sincronizarea o lasă cum era. */
+  google_status?: string | null
   source_updated_at: string | null; synced_at: string
 }
 

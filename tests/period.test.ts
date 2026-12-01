@@ -125,3 +125,19 @@ test('perioada din adresa cererii; vechiul ?days merge mai departe', () => {
   assert.equal(periodFromParams(new URLSearchParams('period=abc'), TODAY).key, '30')
   assert.equal(periodFromParams(new URLSearchParams(''), TODAY).key, '30')
 })
+
+test('a comparison that would reach past the 400 kept days is dropped, not shown on a fragment', async () => {
+  const { resolvePeriod, compareWindow, KEPT_DAYS } = await import('@/lib/period')
+  const year = resolvePeriod('365', '2026-11-26')
+  assert.equal(year.compare, false)
+  // Fereastra goală: nicio zi nu e între prev_from și prev_to
+  assert.ok(year.prev_from > year.prev_to)
+  const quarter = resolvePeriod('90', '2026-11-26')
+  assert.equal(quarter.compare, true)
+  assert.deepEqual([quarter.prev_from, quarter.prev_to], ['2026-05-31', '2026-08-28'])
+  // Exact la limită: prima zi de comparat e cea mai veche zi păstrată
+  const edge = compareWindow('2026-05-31', 200, '2026-11-26')
+  assert.equal(edge.prev_from, '2025-11-12')
+  assert.equal(edge.compare, '2025-11-12' >= '2025-10-23')
+  assert.equal(KEPT_DAYS, 400)
+})

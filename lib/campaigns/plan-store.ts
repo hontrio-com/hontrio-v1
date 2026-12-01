@@ -13,8 +13,12 @@ import type { GroupTotals } from '@/lib/campaigns/groups'
 
 type Supabase = ReturnType<typeof createAdminClient>
 
-/** Câte oferte pleacă într-o cerere de salvare (ID-urile ajung în corpul cererii). */
-const SAVE_CHUNK = 5000
+/**
+ * Câte oferte pleacă într-o cerere de salvare (ID-urile ajung în corpul cererii). Fiecare ofertă
+ * schimbată se rescrie cu toate indexurile ei (și cel de căutare): la 5.000 deodată, o cerere
+ * putea trece de limita de 8 secunde a bazei (eSAFE, 6.333 de schimbări după o zi cu stări Google noi).
+ */
+const SAVE_CHUNK = 1000
 const ADS_MODES: AdsMode[] = ['auto', 'include', 'exclude']
 
 export type PlanOfferChange = { offer_id: string; reason: string; group: string | null; item: string | null }

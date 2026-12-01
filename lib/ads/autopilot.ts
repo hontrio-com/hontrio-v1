@@ -283,10 +283,14 @@ export async function runAutopilot(storeId: string, opts: { deadline?: number; f
       }
     }
 
-    await runMerchant(supabase, store, context, campaigns, opts.deadline)
-    ;({ context } = await loadPlanContext(supabase, store.user_id, store))
-    if (!context) return retry('no_plan', null)
-    env.ctx = context
+    // Planul se socotește din nou doar dacă Merchant Center a schimbat ceva (stări, probleme): motivele
+    // produselor depind de ele; cifrele pe produs le citește bucla direct din bază
+    const merchantChanged = await runMerchant(supabase, store, context, campaigns, opts.deadline)
+    if (merchantChanged !== 0) {
+      ;({ context } = await loadPlanContext(supabase, store.user_id, store))
+      if (!context) return retry('no_plan', null)
+      env.ctx = context
+    }
     if (opts.deadline && Date.now() > opts.deadline) {
       // Oprirea de siguranță a rulat; bucla se reia la ora următoare
       return opts.first ? finish('deadline_full') : retry('deadline', null)
@@ -432,13 +436,20 @@ async function saveCampaignDays(supabase: Supabase, storeId: string, acc: Accoun
   }
 }
 
+/**
+ * Cifrele pe produs: baza scrie doar rândurile noi sau schimbate (migrations/044). Trecerea zilnică
+ * recitește 33 de zile, iar cifrele de azi vin din oră în oră; de obicei se schimbă doar ieri și azi.
+ */
 async function saveProductDays(supabase: Supabase, storeId: string, rows: ProductDay[]) {
-  for (let i = 0; i < rows.length; i += 1000) {
-    const { error } = await supabase.from('ad_product_metrics_daily').upsert(rows.slice(i, i + 1000).map(d => ({
-      store_id: storeId, google_campaign_id: d.campaign_id, date: d.date, item_id: d.item_id,
-      cost: d.cost, clicks: d.clicks, impressions: d.impressions, conversions: d.conversions, conversions_value: d.value,
-    })), { onConflict: 'store_id,google_campaign_id,date,item_id' })
-    if (error) throw new Error(`ad_product_metrics_daily: ${error.message}`)
+  for (let i = 0; i < rows.length; i += 2000) {
+    const { error } = await supabase.rpc('ad_write_product_days', {
+      p_store_id: storeId,
+      p_rows: rows.slice(i, i + 2000).map(d => ({
+        google_campaign_id: d.campaign_id, date: d.date, item_id: d.item_id,
+        cost: d.cost, clicks: d.clicks, impressions: d.impressions, conversions: d.conversions, conversions_value: d.value,
+      })),
+    })
+    if (error) throw new Error(`ad_write_product_days: ${error.message}`)
   }
 }
 
@@ -469,13 +480,16 @@ async function syncStates(supabase: Supabase, store: PlanStore, campaigns: Campa
   }
 }
 
-async function runMerchant(supabase: Supabase, store: PlanStore, context: PlanContext | null, campaigns: CampaignRow[] | null, deadline?: number) {
+/** Câte oferte și-au schimbat datele din Merchant Center (-1 = nu știm: sincronizarea s-a oprit pe drum). */
+async function runMerchant(supabase: Supabase, store: PlanStore, context: PlanContext | null, campaigns: CampaignRow[] | null, deadline?: number): Promise<number> {
   try {
     // Eticheta Hontrio doar cât timp un arbore filtrează după ea (cataloage peste limita listei de ID-uri)
     const labels = await labelsForStore(supabase, store, context, campaigns)
-    await syncMerchant(store.id, { auditMerchantId: context?.audit?.result?.merchant_id ?? null, labels, deadline })
+    const r = await syncMerchant(store.id, { auditMerchantId: context?.audit?.result?.merchant_id ?? null, labels, deadline })
+    return r.ok ? r.changed : 0
   } catch (err) {
     logError('autopilot', 'Sincronizarea Merchant Center a eșuat', { storeId: store.id, error: err instanceof Error ? err.message : String(err) })
+    return -1
   }
 }
 

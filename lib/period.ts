@@ -23,9 +23,14 @@ export type Period = {
   from: string
   to: string
   days: number
-  /** Zilele cu care se compară: tot atâtea, chiar dinainte. */
+  /**
+   * Zilele cu care se compară: tot atâtea, chiar dinainte. Când ar începe înainte de cele 400 de zile păstrate
+   * (`compare` false, de exemplu la „ultimele 12 luni”), fereastra e goală (`prev_from` după `prev_to`): o bucată
+   * din perioada de dinainte ar da o comparație falsă.
+   */
   prev_from: string
   prev_to: string
+  compare: boolean
   /** De unde încep barele și graficele: `from`, sau mai devreme, la o perioadă mai scurtă de 14 zile. */
   window_from: string
   /** Ziua de azi a magazinului. */
@@ -33,6 +38,8 @@ export type Period = {
 }
 
 const DAY_MS = 86_400_000
+/** Cât păstrăm comenzile și cifrele din Google (politica de confidențialitate): 400 de zile. */
+export const KEPT_DAYS = 400
 
 export const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * DAY_MS).toISOString().slice(0, 10)
 /** Zilele dintre două date AAAA-LL-ZZ (b − a). */
@@ -41,6 +48,14 @@ export const daysBetween = (a: string, b: string) => Math.round((Date.parse(`${b
 export const isDay = (s: unknown): s is string =>
   typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(`${s}T00:00:00Z`)) && addDays(s, 0) === s
 export const isPreset = (s: unknown): s is Preset => typeof s === 'string' && (PRESETS as readonly string[]).includes(s)
+
+/** Zilele cu care se compară o perioadă de `days` zile care începe la `from` (vezi `Period.prev_from`). */
+export function compareWindow(from: string, days: number, today: string): { prev_from: string; prev_to: string; compare: boolean } {
+  const prevFrom = addDays(from, -days)
+  const prevTo = addDays(from, -1)
+  if (prevFrom < addDays(today, -(KEPT_DAYS - 1))) return { prev_from: from, prev_to: prevTo, compare: false }
+  return { prev_from: prevFrom, prev_to: prevTo, compare: true }
+}
 
 /** Zilele unei perioade gata făcute, față de ziua de azi a magazinului. */
 export function presetRange(key: Preset, today: string): { from: string; to: string } {
@@ -80,8 +95,7 @@ export function resolvePeriod(key: string | null | undefined, today: string, fro
     key: k,
     ...range,
     days,
-    prev_from: addDays(range.from, -days),
-    prev_to: addDays(range.from, -1),
+    ...compareWindow(range.from, days, today),
     window_from: days < MIN_WINDOW ? addDays(range.to, -(MIN_WINDOW - 1)) : range.from,
     today,
   }
@@ -99,8 +113,7 @@ export function readPeriod(p: Period, lastDay: string): Period | null {
     ...p,
     to: lastDay,
     days,
-    prev_from: addDays(p.from, -days),
-    prev_to: addDays(p.from, -1),
+    ...compareWindow(p.from, days, p.today),
     window_from: days < MIN_WINDOW ? addDays(lastDay, -(MIN_WINDOW - 1)) : p.from,
   }
 }

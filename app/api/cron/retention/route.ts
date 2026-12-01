@@ -7,7 +7,8 @@ import { log, logError } from '@/lib/logger'
 // Cron (zilnic): curățenia datelor, ca Hontrio să nu țină nimic mai mult decât
 // îi trebuie.
 //   - comenzile magazinelor (cu liniile lor, în cascadă) mai vechi de 400 de zile
-//   - metricile Google Ads, termenii de căutare și jurnalul pilotului, peste 400 de zile
+//   - metricile Google Ads, termenii de căutare și jurnalul pilotului, peste 400 de zile;
+//     cifrele pe produs mai vechi de 92 de zile se adună pe săptămână (migrations/044)
 //   - tot ce vine din Google (auditul, rapoartele Merchant, metricile, jurnalul) la
 //     magazinele fără o legătură Google activă de 30 de zile. Campaniile și grupele
 //     rămân: sunt setările omului și fără ele o reconectare ar dubla campaniile.
@@ -30,6 +31,8 @@ const BATCH = 200
 const STORE_CHUNK = 100
 const MAX_USERS_PER_RUN = 1000
 const START_MARGIN_MS = 30_000
+/** Câte zile rămân cifrele pe produs zilnice; mai vechi, pe săptămână (Rapoarte și fișa le adună oricum pe perioadă). */
+const PRODUCT_DAILY_DAYS = 92
 
 type Supabase = ReturnType<typeof createAdminClient>
 type Rows<T> = PromiseLike<{ data: T[] | null; error: { message: string } | null }>
@@ -100,15 +103,21 @@ export async function GET(request: Request) {
     storeIds = (data ?? []).map(s => s.id as string)
   })
   const day400 = day(400 * DAY_MS)
+  const dailyBefore = day(PRODUCT_DAILY_DAYS * DAY_MS)
   await step('ads_history', async () => {
     for (const storeId of storeIds) {
       if (!timeLeft()) { failed.push('ads_history:skipped_time'); return }
+      // Întâi zilele vechi pe săptămână, apoi ce trece de 400 de zile (o săptămână începută atunci pleacă întreagă)
+      const rolled = await supabase.rpc('ad_rollup_product_days', { p_store_id: storeId, p_before: dailyBefore })
+      if (rolled.error) throw new Error(`ad_rollup_product_days: ${rolled.error.message}`)
+      add('ad_product_days_rolled', Number(rolled.data) || 0)
       const results = await Promise.all([
         supabase.from('ad_metrics_daily').delete({ count: 'exact' }).eq('store_id', storeId).lt('date', day400),
         supabase.from('ad_product_metrics_daily').delete({ count: 'exact' }).eq('store_id', storeId).lt('date', day400),
+        supabase.from('ad_product_metrics_weekly').delete({ count: 'exact' }).eq('store_id', storeId).lt('week', day400),
         supabase.from('ad_search_terms').delete({ count: 'exact' }).eq('store_id', storeId).lt('period_end', day400),
       ])
-      const tables = ['ad_metrics_daily', 'ad_product_metrics_daily', 'ad_search_terms']
+      const tables = ['ad_metrics_daily', 'ad_product_metrics_daily', 'ad_product_metrics_weekly', 'ad_search_terms']
       results.forEach((r, i) => {
         if (r.error) throw new Error(`${tables[i]}: ${r.error.message}`)
         add(tables[i], r.count)
@@ -133,7 +142,7 @@ export async function GET(request: Request) {
     const { data: idle, error } = await supabase.from('stores').select('id, user_id').or(`ads_synced_at.is.null,ads_synced_at.lt.${cutoff30}`)
     if (error) throw new Error(error.message)
     const stale = (idle ?? []).filter(s => !keep.has(s.user_id as string)).map(s => s.id as string)
-    const tables = ['google_audits', 'merchant_insights', 'ad_metrics_daily', 'ad_product_metrics_daily', 'ad_search_terms', 'ad_actions']
+    const tables = ['google_audits', 'merchant_insights', 'ad_metrics_daily', 'ad_product_metrics_daily', 'ad_product_metrics_weekly', 'ad_search_terms', 'ad_actions']
     for (const chunk of chunks(stale, STORE_CHUNK)) {
       if (!timeLeft()) { failed.push('google_data:skipped_time'); return }
       for (const table of tables) {

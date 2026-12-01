@@ -78,7 +78,8 @@ test('produsul simplu: oferta lui, cu TVA, categoria, stocul și data în UTC', 
   assert.equal(o.gtin, null, 'EAN gol')
   assert.equal(o.currency, 'RON')
   assert.equal(o.source_updated_at, '2025-02-19T14:19:46.000Z')
-  assert.equal(o.google_status, null)
+  // Starea Google o pune Merchant Center: sincronizarea n-o trimite, ca să n-o șteargă (migrations/042)
+  assert.equal('google_status' in o, false)
 })
 
 test('varianta e un produs cu părinte; stocul epuizat sau „se aduce la comandă"', () => {

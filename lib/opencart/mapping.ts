@@ -78,7 +78,6 @@ export function offerRows(ctx: Ctx, p: OcProduct, syncedAt: string): OfferRow[] 
     brand: str(p.manufacturer),
     custom_labels: {},
     // OpenCart nu spune ce face Google cu produsul; aflăm din Merchant Center
-    google_status: null,
     source_updated_at: iso(p.date_modified),
     synced_at: syncedAt,
   }]

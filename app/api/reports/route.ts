@@ -80,7 +80,7 @@ export async function GET(request: Request) {
   const customerId = store.google_ads_customer_id
 
   try {
-    const [google, salesRes, campaignsRes, metrics, allProductRows, termsRes] = await Promise.all([
+    const [google, salesRes, campaignsRes, metrics, termsRes] = await Promise.all([
       // Doar contul Google: planul întreg (tot catalogul) nu e necesar pentru rapoarte
       googleAccountOf(supabase, userId, customerId),
       supabase.rpc('commerce_sales_report_range', { p_store_id: store.id, p_from: period.from, p_to: period.to, p_tz: tz, p_daily_from: period.window_from }),
@@ -92,10 +92,6 @@ export async function GET(request: Request) {
         // O ordine întreagă (zi, campanie): altfel paginile pot repeta sau sări rânduri
         return q.order('date').order('google_campaign_id').range(a, b)
       }) : Promise.resolve([] as MetricRow[]),
-      adsPeriod ? readAll<{ google_campaign_id: string; item_id: string; cost: number; clicks: number; impressions: number; conversions: number; conversions_value: number }>((a, b) =>
-        supabase.from('ad_product_metrics_daily').select('google_campaign_id, item_id, cost, clicks, impressions, conversions, conversions_value')
-          .eq('store_id', store.id).gte('date', adsPeriod.from).lte('date', adsPeriod.to).order('date').order('google_campaign_id').order('item_id').range(a, b))
-        : Promise.resolve([]),
       // Toate căutările campaniilor (același termen poate fi în mai multe campanii: se adună mai jos)
       readAll<{ search_term: string; cost: unknown; clicks: unknown; conversions: unknown; conversions_value: unknown; period_end: string | null }>((a, b) =>
         supabase.from('ad_search_terms').select('search_term, cost, clicks, conversions, conversions_value, period_end')
@@ -110,9 +106,15 @@ export async function GET(request: Request) {
     let adsOut: Record<string, unknown> | null = null
     let storeCounted = false
     if (adsPeriod && span && metrics.length) {
-      // Produsele: doar ale campaniilor din contul de acum
-      const accountCampaigns = new Set(metrics.map(m => m.google_campaign_id))
-      const productRows = customerId ? allProductRows.filter(r => accountCampaigns.has(r.google_campaign_id)) : allProductRows
+      // Produsele: doar ale campaniilor din contul de acum, adunate pe perioadă în baza de date
+      // (migrations/044; înainte se citea fiecare rând zilnic al perioadei, câte 1.000 deodată)
+      const accountCampaigns = [...new Set(metrics.map(m => m.google_campaign_id))]
+      const { data: productTotals, error: productError } = await supabase.rpc('ad_product_period_totals', {
+        p_store_id: store.id, p_from: adsPeriod.from, p_to: adsPeriod.to, p_campaign_ids: customerId ? accountCampaigns : null,
+      })
+      if (productError) logApiError(ROUTE, 500, 'Eroare la ad_product_period_totals', { userId, error: productError.message })
+      const productRows = ((productTotals ?? []) as { item_id: string; cost: unknown; clicks: unknown; impressions: unknown; conversions: unknown; conversions_value: unknown }[])
+        .map(r => ({ item_id: r.item_id, cost: num(r.cost), clicks: num(r.clicks), impressions: num(r.impressions), conversions: num(r.conversions), conversions_value: num(r.conversions_value) }))
 
       // Comenzile din magazin aduse de campaniile Hontrio, pe zi și pe produs (nu și la Gomag, fără sursa comenzii)
       let storeDays = new Map<string, DaySales>()

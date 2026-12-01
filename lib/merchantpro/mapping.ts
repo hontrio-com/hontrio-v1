@@ -67,7 +67,6 @@ export function offerRows(ctx: Ctx, p: MproProduct, syncedAt: string, timeZone: 
     mpn: null,
     custom_labels: {},
     // MerchantPro nu spune ce face Google cu produsul; aflăm din Merchant Center
-    google_status: null,
     source_updated_at: localToUtcIso(p.date_modified, timeZone),
     synced_at: syncedAt,
   }

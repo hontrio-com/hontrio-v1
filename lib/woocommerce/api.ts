@@ -165,25 +165,15 @@ export class WooApi {
     }
   }
 
-  /** Id-urile produselor publicate, cu cât trebuie ca să știm dacă ajung în reclame. */
-  productIds(page: number): Promise<WooPage<Pick<WooProduct, 'id' | 'type' | 'catalog_visibility'>>> {
-    return this.page('wc/v3/products', { page, per_page: PAGE_SIZE, orderby: 'id', order: 'asc', status: 'publish', _fields: 'id,type,catalog_visibility' })
-  }
-
-  orders(opts: { page: number; createdAfter?: string; modifiedAfter?: string }): Promise<WooPage<WooOrder>> {
+  /** Comenzile, în ordinea id-ului. Cu `include`, doar acelea (cele lipsă nu mai există sau au ajuns la gunoi). */
+  orders(opts: { page: number; createdAfter?: string; modifiedAfter?: string; include?: number[] }): Promise<WooPage<WooOrder>> {
     return this.page<WooOrder>('wc/v3/orders', {
       page: opts.page, per_page: PAGE_SIZE, orderby: 'id', order: 'asc',
       after: opts.createdAfter ? wooDate(opts.createdAfter) : undefined,
       modified_after: opts.modifiedAfter ? wooDate(opts.modifiedAfter) : undefined,
       dates_are_gmt: opts.createdAfter || opts.modifiedAfter ? 'true' : undefined,
+      include: opts.include?.join(','),
       _fields: ORDER_FIELDS,
-    })
-  }
-
-  orderIds(opts: { page: number; createdAfter: string }): Promise<WooPage<Pick<WooOrder, 'id'>>> {
-    return this.page('wc/v3/orders', {
-      page: opts.page, per_page: PAGE_SIZE, orderby: 'id', order: 'asc',
-      after: wooDate(opts.createdAfter), dates_are_gmt: 'true', _fields: 'id',
     })
   }
 
