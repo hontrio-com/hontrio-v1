@@ -19,7 +19,7 @@ import { cn } from '@/lib/utils'
 import { checkPassword } from '@/lib/auth/validation'
 import { AVATAR_UPDATED } from '@/hooks/use-avatar'
 import { PageHeader } from '@/components/app/page-header'
-import { PageTabs } from '@/components/app/tabs'
+import { UnderlineTabs } from '@/components/app/tabs'
 import { Card, CardFooter, CardHeader } from '@/components/app/surface'
 import { Badge } from '@/components/app/badge'
 import { Button, linkStyles } from '@/components/app/button'
@@ -333,9 +333,9 @@ function SettingsView() {
 
   const header = (
     <PageHeader title={t('settings.title')} description={t('settings.admin_settings_desc')}>
-      <PageTabs id="settings" value={tab} onChange={goTab} items={[
+      <UnderlineTabs id="settings" value={tab} onChange={goTab} items={[
         { value: 'general', label: t('settings.tab_general'), icon: <User /> },
-        { value: 'integrations', label: t('settings.tab_integrations'), icon: <Plug /> },
+        { value: 'integrations', label: t('settings.tab_integrations'), icon: <Plug />, count: stores.length },
         { value: 'billing', label: t('billing.tab'), icon: <Receipt /> },
         { value: 'security', label: t('settings.security'), icon: <Shield /> },
         { value: 'preferences', label: t('settings.tab_preferences'), icon: <SlidersHorizontal /> },
