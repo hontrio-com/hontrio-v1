@@ -1,6 +1,6 @@
 {
   "title": "Recommendations",
-  "subtitle": "What is worth doing now, most important first. Recalculated from your store data every time you open this page.",
+  "subtitle": "What is worth doing now, most important first. Recalculated whenever your store data changes.",
   "load_error": "We could not load the recommendations.",
   "no_store_title": "Connect your store to get recommendations",
   "no_store_desc": "Recommendations start from your store's catalog, stock and sales.",

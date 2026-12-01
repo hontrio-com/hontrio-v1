@@ -1,6 +1,6 @@
 {
   "title": "Recomandări",
-  "subtitle": "Ce merită făcut acum, în ordinea importanței. Se recalculează din datele magazinului la fiecare deschidere.",
+  "subtitle": "Ce merită făcut acum, în ordinea importanței. Se recalculează de fiecare dată când se schimbă datele magazinului.",
   "load_error": "Nu am putut încărca recomandările.",
   "no_store_title": "Conectează magazinul ca să primești recomandări",
   "no_store_desc": "Recomandările pornesc de la catalogul, stocul și vânzările magazinului.",
