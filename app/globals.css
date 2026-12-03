@@ -1,6 +1,9 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 
+/* Site-urile separate din sites/ își fac singure CSS-ul */
+@source not "../sites";
+
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {

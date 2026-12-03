@@ -12,6 +12,8 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Site-urile separate (ex. sites/hub) au configurația lor
+    "sites/**",
   ]),
 ]);
 

@@ -1,0 +1,157 @@
+@import "tailwindcss";
+
+/* Black and white, like the Hontrio logo. Geist comes from next/font (layout.tsx). */
+@theme inline {
+  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, monospace;
+  --color-ink: #0a0a0a;
+  --color-line: #e7e7e7;
+}
+
+html {
+  /* The site is light only. Declared, so light-dark() (compiled by Lightning CSS) picks the light value */
+  color-scheme: light;
+  scroll-behavior: smooth;
+  /* Anchored sections stop below the fixed header */
+  scroll-padding-top: 88px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+}
+
+body {
+  background: #fff;
+  color: var(--color-ink);
+}
+
+::selection {
+  background: var(--color-ink);
+  color: #fff;
+}
+
+/* A background fading in (the hero's) */
+@keyframes hero-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+/* The pictures in the "How it works" circles drift up and down, slowly */
+@keyframes float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-5px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  [class*='animate-['] { animation: none !important; }
+}
+
+/* FAQ (components/faq.tsx): answers slide open where the browser can animate to auto height */
+:root {
+  interpolate-size: allow-keywords;
+}
+.faq details::details-content {
+  block-size: 0;
+  overflow: hidden;
+  transition: block-size 320ms cubic-bezier(0.2, 0.8, 0.2, 1), content-visibility 320ms allow-discrete;
+}
+.faq details[open]::details-content {
+  block-size: auto;
+}
+@media (prefers-reduced-motion: reduce) {
+  .faq details::details-content { transition: none; }
+}
+
+/* The announcement strip, closed on an earlier visit: hidden before the page hydrates (no flash) */
+html[data-strip='off'] [data-strip] {
+  display: none;
+}
+
+/* ─── Liquid glass (components/liquid-glass.tsx) ───────────────────────────────
+   In the components layer, so a utility class on the same element still wins.
+   `.glass` is the material; `.glass-bar` (full width) or `.glass-float` (a floating
+   shape) light its edges. --glass-tint sets how white it is (0.5 by default). */
+@layer components {
+  .glass {
+    position: relative;
+    isolation: isolate;
+    background: rgb(255 255 255 / var(--glass-tint, 0.5));
+    -webkit-backdrop-filter: blur(14px) saturate(1.8);
+    backdrop-filter: blur(14px) saturate(1.8);
+  }
+
+  /* Chromium: the page also bends at the rim (the displacement map from the component) */
+  .glass[data-refract] {
+    -webkit-backdrop-filter: var(--glass-filter) blur(10px) saturate(1.8);
+    backdrop-filter: var(--glass-filter) blur(10px) saturate(1.8);
+  }
+
+  /* A soft sheen over the top half, on every shape */
+  .glass::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border-radius: inherit;
+    pointer-events: none;
+    background: linear-gradient(to bottom, rgb(255 255 255 / 0.4), rgb(255 255 255 / 0) 60%);
+  }
+
+  /* Full width: the bottom edge catches the light (brightest in the middle), with a hairline and a soft shadow under it */
+  .glass-bar {
+    box-shadow:
+      0 0.5px 0 rgb(0 0 0 / 0.1),
+      0 14px 34px -22px rgb(0 0 0 / 0.35);
+  }
+
+  .glass-bar::before {
+    content: '';
+    position: absolute;
+    inset: auto 0 0;
+    height: 1px;
+    z-index: -1;
+    pointer-events: none;
+    background: linear-gradient(to right, rgb(255 255 255 / 0.35), rgb(255 255 255 / 1) 50%, rgb(255 255 255 / 0.35));
+  }
+
+  /* A floating shape: lit all around, brightest top left and bottom right, as with light from above */
+  .glass-float {
+    box-shadow:
+      inset 0 1px 1px rgb(255 255 255 / 0.95),
+      inset 0 -1px 1px rgb(255 255 255 / 0.5),
+      inset 0 -8px 16px -10px rgb(0 0 0 / 0.07),
+      0 0 0 0.5px rgb(0 0 0 / 0.08),
+      0 14px 34px -16px rgb(0 0 0 / 0.3),
+      0 4px 12px -6px rgb(0 0 0 / 0.12);
+  }
+
+  .glass-float::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border-radius: inherit;
+    padding: 1px;
+    pointer-events: none;
+    background: linear-gradient(
+      140deg,
+      rgb(255 255 255 / 1),
+      rgb(255 255 255 / 0.15) 28%,
+      rgb(255 255 255 / 0) 50%,
+      rgb(255 255 255 / 0.15) 72%,
+      rgb(255 255 255 / 0.85)
+    );
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask-composite: exclude;
+  }
+
+  /* "Reduce transparency" in the system settings: plain white, as Apple does */
+  @media (prefers-reduced-transparency: reduce) {
+    .glass,
+    .glass[data-refract] {
+      background: #fff;
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+    }
+  }
+}
