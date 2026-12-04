@@ -89,6 +89,16 @@ export async function billingConfig(supabase: Supabase): Promise<BillingConfigRo
 export type ComputedStatement = { statement: Statement; adjusted: { id: string; value: number }[] }
 
 /**
+ * Ziua cursului BCE: ultima zi a lunii (art. 9.2 e). Pentru luna în curs, azi: cursul de la
+ * sfârșitul lunii nu există încă, iar fără el comenzile în alte monede ar lipsi din estimare.
+ */
+function rateDay(period: string): string {
+  const last = lastDay(period)
+  const today = todayRo()
+  return last < today ? last : today
+}
+
+/**
  * Situația unei luni pentru un magazin: comenzile lunii, creditul din comenzile facturate
  * rambursate între timp și cel rămas din luna trecută. `startDate` = de când se numără.
  */
@@ -107,7 +117,7 @@ export async function computeStatement(supabase: Supabase, store: StoreRow, peri
     const [days, excludedDays] = countsConversions(owner?.terms_version as string | null)
       ? await Promise.all([conversionDays(supabase, store.id, period), excludedDaysOf(supabase, store.id, period)])
       : [[] as ConversionDay[], new Set<string>()]
-    const rates = await eurRatesOn(neededRates([{ currency: store.currency || currency }], currency), lastDay(period))
+    const rates = await eurRatesOn(neededRates([{ currency: store.currency || currency }], currency), rateDay(period))
     const statement = buildConversionStatement({
       period, storeCurrency: store.currency, timeZone: tz, days, excludedDays,
       websiteOrders: orders.filter(o => o.channel === 'store'), startDate: countStart, rates, credit,
@@ -121,7 +131,8 @@ export async function computeStatement(supabase: Supabase, store: StoreRow, peri
     const { data } = await supabase.from('billing_exclusions').select('order_id').in('order_id', hontrioIds.slice(i, i + 500))
     for (const r of data ?? []) excluded.add(r.order_id as string)
   }
-  const rates = await eurRatesOn(neededRates(orders, currency), lastDay(period))
+  // Cursul se cere doar pentru comenzile din campaniile Hontrio. Cele din marketplace-uri (Trendyol în euro, de exemplu) nu au nevoie de el
+  const rates = await eurRatesOn(neededRates(orders.filter(o => fromHontrio(o) && !excluded.has(o.id)), currency), rateDay(period))
   const statement = buildStatement({
     period, storeCurrency: store.currency, timeZone: tz, orders, excluded,
     startDate: countStart, rates, credit,

@@ -112,6 +112,8 @@ test('situația lunii: comenzile numărate, taxa din grilă, creditul și restul
   assert.equal(s.fee, 199)
   assert.equal(s.amount, 199)
   assert.deepEqual(s.orders.find(o => o.id === 'h')!.original, { value: 100, currency: 'EUR' })
+  // Rambursul încă nelivrat nu intră în taxă, dar apare ca adus de Hontrio (anulata, contestata și cea de dinainte, nu)
+  assert.deepEqual(s.waiting.map(o => o.id), ['e'])
 
   // Creditul se scade din taxă; ce nu încape trece în luna următoare
   const credited = buildStatement({ period: '2026-11', storeCurrency: 'RON', timeZone: 'Europe/Bucharest', orders, excluded: new Set(['f']), startDate: '2026-11-05', rates: { RON: 5 }, credit: 250 })

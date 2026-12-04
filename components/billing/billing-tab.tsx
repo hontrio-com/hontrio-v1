@@ -35,6 +35,8 @@ type Statement = {
 }
 type Preview = {
   store_id: string; store_name: string; period: string; currency: 'RON' | 'EUR'; sales: number; fee: number; orders: Order[]
+  /** Aduse de Hontrio, dar încă nelivrate și neplătite: se numără când ajung la client. */
+  waiting: Order[]
   source: Source
   /** Gomag fără Termenii care spun regula acceptați: nu se numără nimic. */
   counted: boolean
@@ -124,9 +126,13 @@ export default function BillingTab() {
 
 type Fmt = { money: (n: number, c: string) => string; num: (n: number) => string; day: (d: string) => string; month: (p: string) => string }
 
+/** Numărul comenzii cu „#” în față o singură dată (la Edinio, numărul vine deja cu el). */
+const orderNo = (n: string) => (n.startsWith('#') ? n : `#${n}`)
+
 function PreviewCard({ p, active, fmt }: { p: Preview; active: boolean; fmt: Fmt }) {
   const { t } = useT()
   const [open, setOpen] = useState(false)
+  const waiting = p.waiting ?? []
   return (
     <Card>
       <div className="flex flex-wrap items-start justify-between gap-3 p-5">
@@ -148,6 +154,11 @@ function PreviewCard({ p, active, fmt }: { p: Preview; active: boolean; fmt: Fmt
                 ? t('billing.month_conversions', { sales: fmt.money(p.sales, p.currency) })
                 : t('billing.month_orders', { count: p.orders.length, sales: fmt.money(p.sales, p.currency) })}
             </button>
+            {waiting.length > 0 && (
+              <p className="mt-1.5 text-[12.5px] text-neutral-500">
+                {t('billing.month_waiting', { count: waiting.length, sales: fmt.money(waiting.reduce((s, o) => s + o.value, 0), p.currency) })}
+              </p>
+            )}
             {open && <OrdersTable orders={p.orders} currency={p.currency} source={p.source} fmt={fmt} />}
           </>
         )}
@@ -175,7 +186,7 @@ function OrdersTable({ orders, currency, source, fmt, onDispute }: { orders: Ord
           {orders.map(o => (
             <tr key={o.id}>
               <td className="py-2 pr-3 font-medium text-neutral-900">
-                {o.source === 'google_ads' ? t('billing.row_conversions', { n: fmt.num(o.conversions ?? 0) }) : `#${o.number}`}
+                {o.source === 'google_ads' ? t('billing.row_conversions', { n: fmt.num(o.conversions ?? 0) }) : orderNo(o.number)}
               </td>
               <td className="py-2 pr-3 text-neutral-600">{fmt.day(o.placed_at)}</td>
               <td className="py-2 pr-3 text-right tabular-nums text-neutral-900">

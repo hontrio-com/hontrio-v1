@@ -95,6 +95,13 @@ export function billable(o: Pick<BillingOrder, 'state' | 'payment_status'>): boo
   return o.state === 'fulfilled' || pay === 'paid'
 }
 
+/** Încă nici plătită, nici livrată, dar nici anulată sau rambursată: se va număra când ajunge la client. */
+export function awaiting(o: Pick<BillingOrder, 'state' | 'payment_status'>): boolean {
+  if (billable(o) || o.state === 'cancelled' || o.state === 'refunded') return false
+  const pay = (o.payment_status ?? '').trim().toLowerCase()
+  return !pay.includes('refund') && pay !== 'voided'
+}
+
 /** Produsele după reduceri, fără transport și fără TVA, în moneda comenzii (art. 9.2 b). */
 export function orderValue(o: Pick<BillingOrder, 'subtotal' | 'discount' | 'tax' | 'total'>): number {
   const products = Math.max(0, num(o.subtotal) - Math.abs(num(o.discount)))
@@ -207,6 +214,8 @@ export type Statement = {
   currency: PricingCurrency
   sales: number
   orders: CountedOrder[]
+  /** Aduse de Hontrio, dar încă nelivrate și neplătite: nu intră în taxă, se arată doar ca să se știe de ele. */
+  waiting: CountedOrder[]
   /** Câte comenzi s-au numărat (la Gomag: câte conversii, rotunjit). */
   count: number
   fee: number
@@ -221,29 +230,36 @@ export function buildStatement(input: StatementInput): Statement {
   const currency = statementCurrency(input.storeCurrency)
   const startMs = Date.parse(localToUtcIso(`${input.startDate} 00:00:00`, input.timeZone) ?? `${input.startDate}T00:00:00Z`)
   const counted: CountedOrder[] = []
+  const waiting: CountedOrder[] = []
   const missing = new Set<string>()
   for (const o of input.orders) {
-    if (!fromHontrio(o) || !billable(o) || input.excluded.has(o.id)) continue
+    if (!fromHontrio(o) || input.excluded.has(o.id)) continue
+    const counts = billable(o)
+    if (!counts && !awaiting(o)) continue
     if (!(Date.parse(o.placed_at) >= startMs)) continue
     const value = orderValue(o)
     if (value <= 0) continue
     const from = (o.currency || currency).toUpperCase()
     const converted = convert(value, from, currency, input.rates)
-    if (converted === null) { missing.add(from); continue }
-    counted.push({
+    // Doar un curs lipsă pentru o comandă numărată oprește închiderea lunii
+    if (converted === null) { if (counts) missing.add(from); continue }
+    const row: CountedOrder = {
       id: o.id,
       number: o.order_number || o.external_id,
       placed_at: o.placed_at,
       value: converted,
       ...(from !== currency ? { original: { value, currency: from } } : {}),
-    })
+    }
+    if (counts) counted.push(row)
+    else waiting.push(row)
   }
   counted.sort((a, b) => a.placed_at.localeCompare(b.placed_at))
-  return finish(currency, counted, counted.length, input.credit, missing)
+  waiting.sort((a, b) => a.placed_at.localeCompare(b.placed_at))
+  return finish(currency, counted, counted.length, input.credit, missing, waiting)
 }
 
 /** Taxa din grilă, creditul folosit și cel rămas, pentru rândurile numărate ale lunii. */
-function finish(currency: PricingCurrency, counted: CountedOrder[], count: number, creditIn: number, missing: Set<string>): Statement {
+function finish(currency: PricingCurrency, counted: CountedOrder[], count: number, creditIn: number, missing: Set<string>, waiting: CountedOrder[] = []): Statement {
   const sales = round2(counted.reduce((s, o) => s + o.value, 0))
   const fee = monthlyFee(sales, currency)
   const credit = round2(Math.max(0, creditIn))
@@ -252,6 +268,7 @@ function finish(currency: PricingCurrency, counted: CountedOrder[], count: numbe
     currency,
     sales,
     orders: counted,
+    waiting,
     count,
     fee,
     adjustment: round2(-used),

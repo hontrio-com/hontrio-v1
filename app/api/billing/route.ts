@@ -47,7 +47,7 @@ export async function GET() {
         const source = salesSource(store.platform)
         preview.push({
           store_id: store.id, store_name: store.store_name || store.store_url, period, currency: statement.currency,
-          sales: statement.sales, fee: statement.fee, orders: statement.orders, count: statement.count,
+          sales: statement.sales, fee: statement.fee, orders: statement.orders, waiting: statement.waiting, count: statement.count,
           source, counted: source === 'store_orders' || conversionsAllowed,
         })
       } catch (err) {

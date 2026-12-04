@@ -35,6 +35,9 @@ async function act(body: Record<string, unknown>): Promise<{ ok: boolean; error:
   }
 }
 
+/** Numărul comenzii cu „#” în față o singură dată (la Edinio, numărul vine deja cu el). */
+const orderNo = (n: string) => (n.startsWith('#') ? n : `#${n}`)
+
 function Heading({ children }: { children: React.ReactNode }) {
   return <h4 className="mb-1 mt-6 text-[12px] font-semibold uppercase tracking-[0.04em] text-neutral-400 first:mt-0">{children}</h4>
 }
@@ -124,7 +127,7 @@ export function InvoiceSheet({ invoice: s, today, f, onClose, onChanged }: {
                   return (
                     <li key={o.id} className="flex items-center justify-between gap-3 py-2 text-[13px]">
                       <span className="min-w-0">
-                        <span className="font-medium text-neutral-900">{isDay ? t('billing.row_conversions', { n: f.num.format(o.conversions ?? 0) }) : `#${o.number}`}</span>
+                        <span className="font-medium text-neutral-900">{isDay ? t('billing.row_conversions', { n: f.num.format(o.conversions ?? 0) }) : orderNo(o.number)}</span>
                         <span className="text-neutral-400"> · {f.date.format(new Date(o.placed_at))}</span>
                         {o.original && <span className="block text-[12px] text-neutral-400">{money.one(o.original.value, o.original.currency)}</span>}
                         {isDay && o.reported !== undefined && <span className="block text-[12px] text-neutral-400">{t('billing.reported_note', { value: money.one(o.reported, o.original?.currency ?? s.currency) })}</span>}

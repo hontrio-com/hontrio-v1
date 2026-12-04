@@ -3,7 +3,9 @@ import { addMoney, type Money } from '@/lib/admin/money'
 import { balanceOf, type Balance } from '@/lib/admin/balance'
 import { billingConfig, computeStatement, parseStatement, STATEMENT_COLUMNS, STORE_COLUMNS, type StatementRow, type StoreRow } from '@/lib/billing/run'
 import { billingActive, todayRo } from '@/lib/billing/schedule'
+import { statementCurrency } from '@/lib/billing/statement'
 import { storeDisplayName } from '@/lib/commerce/platforms'
+import { logError } from '@/lib/logger'
 
 // =============================================
 // Facturarea în panoul de administrare: ce are de plată fiecare cont, ce e
@@ -13,6 +15,8 @@ import { storeDisplayName } from '@/lib/commerce/platforms'
 // =============================================
 
 type Supabase = ReturnType<typeof createAdminClient>
+
+const ROUTE = '/api/admin/accounts/[id]/billing'
 
 export type { Balance }
 
@@ -42,8 +46,11 @@ export type AccountBilling = {
   profile: BillingProfile | null
   balance: Balance
   statements: StatementRow[]
-  /** Luna în curs, pe magazin: ce s-ar factura dacă luna s-ar încheia azi. */
-  estimate: { period: string; stores: { store_id: string; store_name: string; currency: string; sales: number; orders: number; fee: number; amount: number }[] }
+  /**
+   * Luna în curs, pe magazin: ce s-ar factura dacă luna s-ar încheia azi. `waiting`: comenzi aduse de Hontrio încă
+   * nelivrate și neplătite (nu intră în taxă). `failed`: nu s-a putut socoti acum (de exemplu, BCE nu a răspuns).
+   */
+  estimate: { period: string; stores: { store_id: string; store_name: string; currency: string; sales: number; orders: number; waiting: number; fee: number; amount: number; failed: boolean }[] }
 }
 
 export async function accountBilling(supabase: Supabase, userId: string, nowMs: number): Promise<AccountBilling> {
@@ -61,10 +68,14 @@ export async function accountBilling(supabase: Supabase, userId: string, nowMs: 
   const startDate = cfg.start_date && cfg.start_date > `${period}-01` ? cfg.start_date : `${period}-01`
   const stores = (storesRes.data ?? []) as StoreRow[]
   const estimate = await Promise.all(stores.map(async s => {
-    const { statement } = await computeStatement(supabase, s, period, startDate)
-    return {
-      store_id: s.id, store_name: storeDisplayName(s), currency: statement.currency,
-      sales: statement.sales, orders: statement.count, fee: statement.fee, amount: statement.amount,
+    const base = { store_id: s.id, store_name: storeDisplayName(s) }
+    try {
+      const { statement } = await computeStatement(supabase, s, period, startDate)
+      return { ...base, currency: statement.currency, sales: statement.sales, orders: statement.count, waiting: statement.waiting.length, fee: statement.fee, amount: statement.amount, failed: false }
+    } catch (err) {
+      // Un serviciu picat (cursul BCE) sau o citire eșuată: lipsește doar estimarea magazinului, restul facturării se vede
+      logError(ROUTE, 'Luna în curs nu s-a putut socoti', { storeId: s.id, error: err instanceof Error ? err.message : String(err) })
+      return { ...base, currency: statementCurrency(s.currency), sales: 0, orders: 0, waiting: 0, fee: 0, amount: 0, failed: true }
     }
   }))
 

@@ -43,7 +43,7 @@ export function AccountBillingTab({ data, loading, f }: { data: AccountBilling |
   const b = data.balance
   const fee: Money = {}
   const counted: Money = {}
-  for (const s of data.estimate.stores) { addMoney(fee, s.currency, s.amount); addMoney(counted, s.currency, s.sales) }
+  for (const s of data.estimate.stores) { if (s.failed) continue; addMoney(fee, s.currency, s.amount); addMoney(counted, s.currency, s.sales) }
   const dayFmt = (d: string | null) => (d ? f.date.format(day(d)) : '—')
 
   return (
@@ -82,10 +82,27 @@ export function AccountBillingTab({ data, loading, f }: { data: AccountBilling |
                 <tbody>
                   {data.estimate.stores.map(s => (
                     <Tr key={s.store_id}>
-                      <Td className="font-medium text-neutral-900">{s.store_name}</Td>
-                      <Td align="right" className="tabular-nums">{money.one(s.sales, s.currency)}<span className="block text-[12px] text-neutral-400">{t('admin.accounts_orders', { count: s.orders })}</span></Td>
-                      <Td align="right" className="tabular-nums">{money.one(s.fee, s.currency)}</Td>
-                      <Td align="right" className="tabular-nums font-medium text-neutral-900">{money.one(s.amount, s.currency)}</Td>
+                      <Td className="font-medium text-neutral-900">
+                        {s.store_name}
+                        {s.failed && <span className="block text-[12px] font-normal text-amber-700">{t('admin.bill_estimate_failed')}</span>}
+                      </Td>
+                      {s.failed ? (
+                        <>
+                          <Td align="right" className="text-neutral-400">—</Td>
+                          <Td align="right" className="text-neutral-400">—</Td>
+                          <Td align="right" className="text-neutral-400">—</Td>
+                        </>
+                      ) : (
+                        <>
+                          <Td align="right" className="tabular-nums">
+                            {money.one(s.sales, s.currency)}
+                            <span className="block text-[12px] text-neutral-400">{t('admin.accounts_orders', { count: s.orders })}</span>
+                            {s.waiting > 0 && <span className="block text-[12px] text-neutral-400">{t('admin.bill_waiting', { count: s.waiting })}</span>}
+                          </Td>
+                          <Td align="right" className="tabular-nums">{money.one(s.fee, s.currency)}</Td>
+                          <Td align="right" className="tabular-nums font-medium text-neutral-900">{money.one(s.amount, s.currency)}</Td>
+                        </>
+                      )}
                     </Tr>
                   ))}
                 </tbody>
