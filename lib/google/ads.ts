@@ -307,3 +307,23 @@ export async function discoverAccounts(accessToken: string): Promise<{ accounts:
 
   return { accounts: [...accounts.values()], errors }
 }
+
+// ─── Legătura cu Merchant Center (ProductLinkService, ProductLinkInvitationService) ───
+
+/**
+ * Leagă direct un cont Merchant Center de contul Google Ads. Google o face pe loc doar când utilizatorul
+ * administrează ambele conturi; altfel refuză (productLinkError) și nu rămâne nimic în urmă.
+ */
+export async function createMerchantLink(accessToken: string, customerId: string, merchantId: string, loginCustomerId?: string | null): Promise<string | null> {
+  const data = await request<{ resourceName?: string }>(`customers/${customerId}/productLinks:create`, accessToken, {
+    method: 'POST', body: { productLink: { merchantCenter: { merchantCenterId: merchantId } } }, loginCustomerId,
+  })
+  return data.resourceName ?? null
+}
+
+/** Acceptă o cerere de legare primită în contul Google Ads (trimisă din Merchant Center). */
+export async function acceptLinkInvitation(accessToken: string, customerId: string, resourceName: string, loginCustomerId?: string | null): Promise<void> {
+  await request(`customers/${customerId}/productLinkInvitations:update`, accessToken, {
+    method: 'POST', body: { resourceName, productLinkInvitationStatus: 'ACCEPTED' }, loginCustomerId,
+  })
+}

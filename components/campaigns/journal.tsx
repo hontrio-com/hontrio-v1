@@ -1,7 +1,7 @@
 'use client'
 
 import {
-  Ban, CalendarRange, Check, CirclePause, CircleStop, FileCheck, PackageX, Pause, Play, RefreshCw, Rocket,
+  Ban, CalendarRange, Check, CirclePause, CircleStop, FileCheck, Link2, PackageX, Pause, Play, RefreshCw, Rocket,
   ShieldAlert, Sparkles, Split, Target, TrendingUp, Wallet, X, type LucideIcon,
 } from 'lucide-react'
 import { useT } from '@/lib/i18n/context'
@@ -36,6 +36,7 @@ export const KIND_ICON: Record<string, LucideIcon> = {
   sync_products: RefreshCw,
   end: CircleStop,
   set_end_date: CalendarRange,
+  link_merchant: Link2,
 }
 
 export const ACTION_STATUS_TONE: Record<ActionItem['status'], Tone> = {

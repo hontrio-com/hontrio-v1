@@ -13,7 +13,7 @@ import { A, Box, Code, Company, H3, L, LegalPage, Mail, P, Table, UL, type Legal
  * 18.11.2026: secțiunea „Datele Google” urmează lista verificării Google (date brute și agregate, protecție,
  * păstrare și ștergere, fără AI); facturarea (datele firmei, SmartBill, procesatorul de plăți, ANAF, e-mailurile, păstrarea).
  */
-const PRIVACY_VERSION = '2026-11-22'
+const PRIVACY_VERSION = '2026-12-05'
 
 const GOOGLE_POLICY = 'https://developers.google.com/terms/api-services-user-data-policy'
 const LIMITED_USE = (
@@ -90,6 +90,7 @@ const RO: LegalDoc = {
           <>În Google Ads: creăm campaniile Hontrio (Shopping sau Performance Max), cu bugetul, țara și limba lor; le schimbăm lista de produse, adăugăm cuvinte negative, le punem pe pauză, le repornim, le încheiem sau le mutăm pe Performance Max, după regulile din <L href="/legal/terms">Termeni</L>. La adresele reclamelor Hontrio adăugăm parametrii <Code>utm_source=google</Code>, <Code>utm_medium=cpc</Code> și <Code>utm_campaign=hontrio-ID</Code>, unde ID este numărul campaniei.</>,
           'Campaniile tale existente le schimbăm doar dacă alegi asta la lansare: le punem pe pauză pe cele care vând aceleași produse și completăm pe ele declarația privind publicitatea politică în UE, pe care o cere Google.',
           'În Merchant Center: creăm o sursă de date suplimentară numită „Hontrio”, o legăm de sursele tale de produse și scriem în ea o etichetă (custom label) pentru produsele scoase din campaniile Hontrio. Datele produselor din feedul tău nu le modificăm.',
+          'Când apeși în Hontrio butonul de legare, citim din cele două conturi dacă sunt deja legate și ce rol are în Merchant Center contul Google conectat, apoi legăm contul Merchant Center de contul Google Ads ales pentru magazin, ca reclamele să poată folosi produsele tale. Facem asta doar la cererea ta.',
         ]} />
         <H3>Cum folosim datele</H3>
         <P>Datele Google, brute sau agregate, le folosim doar ca să-ți oferim și să îmbunătățim funcțiile pe care le vezi în Hontrio: campaniile, pilotul automat, rapoartele și recomandările pentru catalog. Nu le folosim ca să afișăm reclame, nu le vindem, nu le dăm brokerilor de date sau altor platforme de publicitate și nu le folosim pentru evaluarea bonității ori pentru credite. Nu le folosim nici ca să dezvoltăm, să îmbunătățim sau să antrenăm modele de inteligență artificială ori de învățare automată și nu le trimitem către servicii de inteligență artificială.</P>
@@ -311,6 +312,7 @@ const EN: LegalDoc = {
           <>In Google Ads: we create Hontrio campaigns (Shopping or Performance Max) with their budget, country and language; we change their product list, add negative keywords, pause, resume, end or move them to Performance Max, under the rules in the <L href="/legal/terms">Terms</L>. To the URLs of Hontrio ads we add the parameters <Code>utm_source=google</Code>, <Code>utm_medium=cpc</Code> and <Code>utm_campaign=hontrio-ID</Code>, where ID is the campaign number.</>,
           'We change your existing campaigns only if you choose to at launch: we pause the ones selling the same products and fill in on them the EU political advertising declaration required by Google.',
           'In Merchant Center: we create a supplemental data source named “Hontrio”, link it to your product sources and write in it a label (custom label) for the products taken out of Hontrio campaigns. We do not change the product data in your feed.',
+          'When you press the link button in Hontrio, we read from the two accounts whether they are already linked and which role the connected Google account has in Merchant Center, then we link your Merchant Center account to the Google Ads account chosen for the store, so the ads can use your products. We do this only at your request.',
         ]} />
         <H3>How we use the data</H3>
         <P>We use Google data, raw or aggregated, only to provide and improve the features you see in Hontrio: the campaigns, the autopilot, the reports and the catalog recommendations. We do not use it to serve ads, we do not sell it, we do not give it to data brokers or other advertising platforms, and we do not use it for creditworthiness or lending decisions. We also do not use it to develop, improve or train artificial intelligence or machine learning models, and we do not send it to artificial intelligence services.</P>

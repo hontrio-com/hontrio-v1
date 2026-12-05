@@ -15,6 +15,7 @@ import { SlideCommit } from '@/components/app/fx/controls'
 import { LaunchSteps } from '@/components/app/fx/feedback'
 import { AccountChoices, choicesDone as choicesMade, type Overlap } from '@/components/campaigns/account-choices'
 import { requestAudit } from '@/components/campaigns/audit-request'
+import { LinkMerchantButton, LinkMerchantNote, canLinkMerchant, useLinkMerchant } from '@/components/campaigns/link-merchant'
 import type { AuditData } from '@/components/campaigns/types'
 import type { Formats } from '@/components/app/formats'
 import { DAYS_PER_MONTH, niceBudget, type Plan } from '@/lib/campaigns/plan'
@@ -235,7 +236,7 @@ export function LaunchWizard({ plan, audit, store, f, picked: pickedProp, onPick
                 <h3 className="text-lg font-semibold tracking-tight text-neutral-950">{t(`wizard.${step.id}_title`)}</h3>
                 {step.id === 'store' && <StoreStep step={step} store={store} />}
                 {step.id === 'google' && <GoogleStep plan={plan} step={step} text={text} recheckButton={recheckButton} />}
-                {step.id === 'tracking' && <TrackingStep plan={plan} step={step} text={text} recheckButton={recheckButton} />}
+                {step.id === 'tracking' && <TrackingStep plan={plan} step={step} text={text} recheckButton={recheckButton} onChanged={onChanged} />}
                 {step.id === 'launch' && (
                   <LaunchStep plan={plan} audit={audit} setup={setup} step={step} f={f} intlLocale={intlLocale} busy={busy} wait={wait} text={text}
                     overlap={overlap} onOverlap={setOverlap} declareEu={declareEu} onDeclareEu={setDeclareEu}
@@ -336,8 +337,12 @@ function GoogleStep({ plan, step, text, recheckButton }: { plan: Plan; step: Set
   )
 }
 
-function TrackingStep({ plan, step, text, recheckButton }: { plan: Plan; step: SetupStep; text: (b: Blocker) => string; recheckButton: (withAudit: boolean) => ReactNode }) {
+function TrackingStep({ plan, step, text, recheckButton, onChanged }: {
+  plan: Plan; step: SetupStep; text: (b: Blocker) => string; recheckButton: (withAudit: boolean) => ReactNode; onChanged: () => Promise<unknown>
+}) {
   const { t } = useT()
+  // Legătura dintre Merchant Center și Google Ads o poate face Hontrio, la apăsarea butonului
+  const link = useLinkMerchant(onChanged)
   const rows = (['merchant', 'conversion'] as const).map(id => {
     const ids = id === 'merchant'
       ? ['merchant', 'merchant_not_linked', 'merchant_other', 'merchant_choose']
@@ -350,24 +355,29 @@ function TrackingStep({ plan, step, text, recheckButton }: { plan: Plan; step: S
       <div className="mt-5 space-y-2.5">
         {rows.map(r => {
           const ok = !r.blocker && r.status.status === 'ok'
+          const linkable = r.id === 'merchant' && !!r.blocker && canLinkMerchant(r.blocker.id, r.blocker.params)
           return (
-            <div key={r.id} className={cn('flex flex-col gap-3 rounded-2xl border p-4 sm:flex-row sm:items-center', r.blocker ? 'border-black bg-white shadow-sm' : 'border-line bg-neutral-50')}>
-              <span className={cn('grid size-9 shrink-0 place-items-center rounded-xl', r.blocker ? 'border-2 border-dashed border-neutral-300' : ok ? 'bg-black text-white' : 'bg-neutral-200 text-neutral-600')}>
-                {!r.blocker && <Check className="size-4" strokeWidth={3} />}
-              </span>
-              <span className="min-w-0 flex-1">
-                <span className="block text-sm font-semibold text-neutral-950">{t(`wizard.tracking_${r.id}`)}</span>
-                <span className="block text-xs leading-relaxed text-neutral-500">
-                  {r.blocker ? text(r.blocker) : ok ? (r.status.via ? t('wizard.tracking_ok_via', { via: r.status.via }) : t('wizard.tracking_ok')) : t('wizard.tracking_unverified')}
+            <div key={r.id} className={cn('rounded-2xl border p-4', r.blocker ? 'border-black bg-white shadow-sm' : 'border-line bg-neutral-50')}>
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+                <span className={cn('grid size-9 shrink-0 place-items-center rounded-xl', r.blocker ? 'border-2 border-dashed border-neutral-300' : ok ? 'bg-black text-white' : 'bg-neutral-200 text-neutral-600')}>
+                  {!r.blocker && <Check className="size-4" strokeWidth={3} />}
                 </span>
-              </span>
-              {r.blocker && !FROM_AUDIT.includes(r.blocker.id) && (
-                <Button asChild size="sm" variant="primary" className="self-start sm:self-auto">
-                  {r.blocker.external
-                    ? <a href={r.blocker.href} target="_blank" rel="noopener">{t('wizard.tracking_fix')}<ExternalLink /></a>
-                    : <Link href={r.blocker.href}>{t('wizard.tracking_fix')}<ArrowRight /></Link>}
-                </Button>
-              )}
+                <span className="min-w-0 flex-1">
+                  <span className="block text-sm font-semibold text-neutral-950">{t(`wizard.tracking_${r.id}`)}</span>
+                  <span className="block text-xs leading-relaxed text-neutral-500">
+                    {r.blocker ? text(r.blocker) : ok ? (r.status.via ? t('wizard.tracking_ok_via', { via: r.status.via }) : t('wizard.tracking_ok')) : t('wizard.tracking_unverified')}
+                  </span>
+                </span>
+                {r.blocker && !FROM_AUDIT.includes(r.blocker.id) && (
+                  <Button asChild size="sm" variant="primary" className="self-start sm:self-auto">
+                    {r.blocker.external
+                      ? <a href={r.blocker.href} target="_blank" rel="noopener">{t('wizard.tracking_fix')}<ExternalLink /></a>
+                      : <Link href={r.blocker.href}>{t('wizard.tracking_fix')}<ArrowRight /></Link>}
+                  </Button>
+                )}
+                {linkable && <LinkMerchantButton link={link} className="self-start sm:self-auto" />}
+              </div>
+              {linkable && <LinkMerchantNote link={link} className="mt-3" />}
             </div>
           )
         })}

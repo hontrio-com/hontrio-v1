@@ -199,3 +199,53 @@ export function priceOf(p: McPrice | undefined): number | null {
   const n = Number(p?.amountMicros)
   return Number.isFinite(n) && p?.amountMicros !== undefined ? n / 1_000_000 : null
 }
+
+// ─── Legătura cu Google Ads (accounts/v1: utilizatori și servicii) ──────────
+
+export type McUser = { name?: string; state?: string; accessRights?: string[] }
+
+/** Drepturile contului Google conectat în contul Merchant Center (ADMIN, STANDARD, …). */
+export async function getOwnUser(accessToken: string, accountId: string): Promise<McUser> {
+  return request<McUser>(`accounts/v1/accounts/${accountId}/users/me`, accessToken)
+}
+
+export type McAccountService = {
+  /** accounts/{cont}/services/{serviciu} */
+  name?: string
+  /** providers/GOOGLE_ADS pentru legătura cu Google Ads */
+  provider?: string
+  /** ID-ul contului Google Ads, la legătura cu Google Ads */
+  externalAccountId?: string
+  handshake?: { approvalState?: string; actor?: string }
+  mutability?: string
+}
+
+/** Serviciile contului Merchant Center: legăturile lui cu alte conturi, între ele cea cu Google Ads. */
+export async function listAccountServices(accessToken: string, accountId: string): Promise<McAccountService[]> {
+  const all: McAccountService[] = []
+  let pageToken: string | undefined
+  do {
+    const data = await request<{ accountServices?: McAccountService[]; nextPageToken?: string }>(
+      `accounts/v1/accounts/${accountId}/services`, accessToken, { query: { pageSize: '100', ...(pageToken ? { pageToken } : {}) } })
+    all.push(...(data.accountServices ?? []))
+    pageToken = data.nextPageToken
+  } while (pageToken && all.length < 1000)
+  return all
+}
+
+/**
+ * Cere din Merchant Center legătura cu un cont Google Ads (serviciul „campaigns management”, cu furnizorul
+ * GOOGLE_ADS și ID-ul contului Google Ads). Dacă utilizatorul administrează ambele conturi, Google o aprobă
+ * singur; altfel cererea așteaptă aprobarea în Google Ads.
+ */
+export async function proposeAdsLink(accessToken: string, accountId: string, adsCustomerId: string): Promise<McAccountService> {
+  return request<McAccountService>(`accounts/v1/accounts/${accountId}/services:propose`, accessToken, {
+    method: 'POST',
+    body: { provider: 'providers/GOOGLE_ADS', accountService: { campaignsManagement: {}, externalAccountId: adsCustomerId } },
+  })
+}
+
+/** Aprobă în Merchant Center o cerere de legare primită (trimisă din Google Ads). `name`: accounts/{cont}/services/{serviciu}. */
+export async function approveAccountService(accessToken: string, name: string): Promise<void> {
+  await request(`accounts/v1/${name}:approve`, accessToken, { method: 'POST', body: {} })
+}

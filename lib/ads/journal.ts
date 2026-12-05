@@ -12,6 +12,8 @@ type Supabase = ReturnType<typeof createAdminClient>
 export type ActionKind =
   // Ale omului
   | 'launch' | 'pause' | 'enable' | 'declare_eu' | 'pause_existing' | 'set_end_date'
+  // Legarea contului Merchant Center de contul Google Ads, la cererea omului (fără campanie)
+  | 'link_merchant'
   // Încheierea unei campanii: de om sau la sfârșitul perioadei ei
   | 'end'
   // Ale pilotului

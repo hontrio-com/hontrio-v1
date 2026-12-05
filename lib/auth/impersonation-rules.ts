@@ -48,8 +48,8 @@ export function impersonationToken(target: Profile, admin: Impersonator, auditId
 /**
  * Cererile pe care administratorul nu le poate face din contul clientului (metodele lipsă = toate):
  * parola, ștergerea contului, exportul datelor, datele de profil și de firmă, acordul pentru Termeni,
- * legarea conturilor Google, Edinio și Shopify (s-ar face cu conturile din browserul lui), deconectarea
- * Google și ștergerea unui magazin.
+ * legarea conturilor Google, Edinio și Shopify (s-ar face cu conturile din browserul lui), legarea contului
+ * Merchant Center de contul Google Ads al clientului, deconectarea Google și ștergerea unui magazin.
  */
 export const IMPERSONATION_BLOCKED: { path: string; exact?: boolean; methods?: string[] }[] = [
   { path: '/api/user/change-password' },
@@ -60,6 +60,7 @@ export const IMPERSONATION_BLOCKED: { path: string; exact?: boolean; methods?: s
   { path: '/api/auth/accept-terms' },
   { path: '/api/integrations/google/connect' },
   { path: '/api/integrations/google', exact: true, methods: ['DELETE'] },
+  { path: '/api/integrations/google/merchant/link' },
   { path: '/api/integrations/edinio/connect' },
   { path: '/api/shopify/install' },
   { path: '/api/stores/', methods: ['DELETE'] },

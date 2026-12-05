@@ -12,6 +12,7 @@ import { Callout } from '@/components/app/feedback'
 import { InfoTip } from '@/components/app/info-tip'
 import { AccountChoices, choicesDone as choicesMade, type Overlap } from '@/components/campaigns/account-choices'
 import { requestAudit } from '@/components/campaigns/audit-request'
+import { LinkMerchantButton, LinkMerchantNote, canLinkMerchant, useLinkMerchant } from '@/components/campaigns/link-merchant'
 import type { AuditData } from '@/components/campaigns/types'
 import type { Formats } from '@/components/app/formats'
 import type { Plan } from '@/lib/campaigns/plan'
@@ -188,7 +189,7 @@ export function LaunchCard({ plan, audit, f, busy = false, onChanged, onLaunched
           {result && (
             <div className="mt-3 space-y-2">
               {!checks.length && <p className="flex items-center gap-2 text-[13px] text-emerald-700"><CircleCheck className="size-4" />{t('campaigns.audit_all_ok')}</p>}
-              {checks.map(c => <CheckRow key={c.id} check={c} />)}
+              {checks.map(c => <CheckRow key={c.id} check={c} onChanged={onChanged} />)}
               <p className="text-[12px] leading-relaxed text-neutral-400">
                 {t('campaigns.audit_history', {
                   conversions: String(Math.round(result.history.conversions30)),
@@ -219,14 +220,24 @@ export function LaunchCard({ plan, audit, f, busy = false, onChanged, onLaunched
   )
 }
 
-function CheckRow({ check }: { check: AuditCheck }) {
+function CheckRow({ check, onChanged }: { check: AuditCheck; onChanged: () => Promise<unknown> }) {
   const { t } = useT()
+  // Lipsa legăturii cu Merchant Center o poate rezolva Hontrio, la apăsarea butonului
+  const link = useLinkMerchant(onChanged)
   const { icon: Icon, cls } = LEVEL[check.level]
   const params = Object.fromEntries(Object.entries(check.params ?? {}).map(([k, v]) => [k, String(v)]))
   return (
-    <p className="flex items-start gap-2 text-[13px] leading-relaxed text-neutral-700">
-      <Icon className={cn('mt-0.5 size-4 shrink-0', cls)} />
-      <span>{t.has(`campaigns.check_${check.id}`) ? t(`campaigns.check_${check.id}`, params) : check.id}</span>
-    </p>
+    <div>
+      <p className="flex items-start gap-2 text-[13px] leading-relaxed text-neutral-700">
+        <Icon className={cn('mt-0.5 size-4 shrink-0', cls)} />
+        <span>{t.has(`campaigns.check_${check.id}`) ? t(`campaigns.check_${check.id}`, params) : check.id}</span>
+      </p>
+      {canLinkMerchant(check.id, check.params) && (
+        <div className="mt-2 space-y-2 pl-6">
+          <LinkMerchantButton link={link} />
+          <LinkMerchantNote link={link} />
+        </div>
+      )}
+    </div>
   )
 }
