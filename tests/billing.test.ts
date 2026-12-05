@@ -1,8 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  billable, buildConversionStatement, buildStatement, conversionDayId, conversionDayOf, convert, countsConversions, CONVERSIONS_TERMS_VERSION,
-  fromHontrio, isConversionDay, lastDay, neededRates, netShare, nextPeriod, orderValue, periodBounds,
+  awaiting, billable, buildConversionStatement, buildStatement, conversionDayId, conversionDayOf, convert, countsConversions, CONVERSIONS_TERMS_VERSION,
+  fromHontrio, isConversionDay, lastDay, neededRates, netShare, nextPeriod, orderRule, orderValue, periodBounds,
   previousPeriod, refundCredit, statementCurrency, type BillingOrder,
 } from '@/lib/billing/statement'
 import { addDays, billingActive, countFrom, daysBetween, dunningStep, earliestStart, periodToClose, todayRo } from '@/lib/billing/schedule'
@@ -41,6 +41,57 @@ test('doar comenzile plătite sau livrate; anulate, rambursate, chiar și parți
   assert.equal(billable({ state: 'cancelled', payment_status: 'paid' }), false)
   assert.equal(billable({ state: 'refunded', payment_status: 'refunded' }), false)
   assert.equal(billable({ state: 'fulfilled', payment_status: 'partially_refunded' }), false, 'suma rambursată nu se știe')
+})
+
+test('Edinio: se numără orice comandă venită din campaniile Hontrio, oricare i-ar fi starea', () => {
+  assert.equal(orderRule('edinio'), 'any')
+  for (const platform of ['woocommerce', 'shopify', 'merchantpro', 'opencart', 'gomag', null, undefined]) {
+    assert.equal(orderRule(platform), 'paid_or_delivered', String(platform))
+  }
+
+  // Nici starea, nici plata nu mai schimbă ceva: neconfirmată, nelivrată, anulată, refuzată, returnată
+  for (const o of [
+    { state: 'pending', payment_status: null }, { state: 'pending', payment_status: 'unpaid' },
+    { state: 'confirmed', payment_status: 'unpaid' }, { state: 'fulfilled', payment_status: 'paid' },
+    { state: 'cancelled', payment_status: 'unpaid' }, { state: 'cancelled', payment_status: 'paid' },
+    { state: 'refunded', payment_status: 'refunded' }, { state: 'fulfilled', payment_status: 'partially_refunded' },
+    { state: 'confirmed', payment_status: 'voided' },
+  ]) {
+    assert.equal(billable(o, 'any'), true, JSON.stringify(o))
+    assert.equal(awaiting(o, 'any'), false, 'nicio comandă nu rămâne în așteptare')
+  }
+  // Fără regulă spusă, ca la celelalte platforme
+  assert.equal(billable({ state: 'pending', payment_status: null }), false)
+  assert.equal(awaiting({ state: 'pending', payment_status: null }), true)
+  assert.equal(awaiting({ state: 'cancelled', payment_status: null }), false)
+
+  const orders = [
+    order('a', { state: 'pending', payment_status: 'unpaid' }),                       // neconfirmată
+    order('b', { state: 'confirmed', payment_status: 'unpaid' }),                     // ramburs nelivrat
+    order('c', { state: 'cancelled', payment_status: 'unpaid', subtotal: 6050, tax: 1050, total: 6050 }), // anulată, 5.000
+    order('d', { state: 'refunded', payment_status: 'refunded' }),                    // returnată
+    order('e'),                                                                       // livrată și plătită
+    order('f', { utm_campaign: 'google-shopping' }),                                  // nu e Hontrio
+    order('g'),                                                                       // contestată
+    order('h', { placed_at: '2026-11-02T08:00:00.000Z', state: 'pending' }),          // înainte de pornire
+    order('i', { state: 'pending', subtotal: 0, tax: 0, total: 0 }),                  // fără valoare
+  ]
+  const input = { period: '2026-11', storeCurrency: 'RON', timeZone: 'Europe/Bucharest', orders, excluded: new Set(['g']), startDate: '2026-11-05', rates: {}, credit: 0 }
+
+  // Rămân afară doar ce nu ține de stare: altă sursă, contestația acceptată, dinainte de pornire, fără valoare
+  const any = buildStatement({ ...input, rule: 'any' })
+  assert.deepEqual(any.orders.map(o => o.id), ['a', 'b', 'c', 'd', 'e'])
+  assert.deepEqual(any.waiting, [])
+  assert.equal(any.count, 5)
+  assert.equal(any.sales, 9000)
+  assert.equal(any.fee, 199, 'comanda anulată se numără și ea, deci urcă treapta')
+
+  // Aceleași comenzi cu regula generală: una numărată, două în așteptare, iar anulata și returnata nicăieri
+  const general = buildStatement(input)
+  assert.deepEqual(general.orders.map(o => o.id), ['e'])
+  assert.deepEqual(general.waiting.map(o => o.id), ['a', 'b'])
+  assert.equal(general.sales, 1000)
+  assert.equal(general.fee, 0)
 })
 
 test('valoarea: produsele după reduceri, fără transport și fără TVA', () => {
@@ -337,6 +388,7 @@ test('e-mailurile facturării au textele în ambele limbi, cu sumele și datele'
       suspendedMail(t, { number: 'HON 12', store: 'MH Tools', payUrl: null }),
       paidMail(t, { number: 'HON 12', resumed: true }),
       profileMissingMail(t, { store: 'MH Tools', month: 'decembrie 2026', amount: '199 lei' }),
+      noticeMail(t, { start: '18 decembrie 2026', anyOrder: true }),
     ]
     for (const m of mails) {
       for (const text of [m.subject, m.title, ...m.paragraphs, m.cta.label]) {
@@ -347,6 +399,11 @@ test('e-mailurile facturării au textele în ambele limbi, cu sumele și datele'
     assert.equal(mails[1].cta.href, 'https://p', 'plata cu cardul întâi')
     assert.equal(mails[2].cta.href, 'https://v')
     assert.ok(mails[4].paragraphs[0].includes('8 februarie 2027'))
+    // Anunțul de pornire spune regula magazinelor Edinio doar celor care au un asemenea magazin
+    const edinio = mails[mails.length - 1]
+    assert.equal(edinio.paragraphs.length, mails[0].paragraphs.length + 1)
+    assert.ok(edinio.paragraphs[1].includes('Edinio'))
+    assert.ok(!mails[0].paragraphs.join(' ').includes('Edinio'))
   }
 })
 

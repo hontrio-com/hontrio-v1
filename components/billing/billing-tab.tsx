@@ -40,6 +40,8 @@ type Preview = {
   source: Source
   /** Gomag fără Termenii care spun regula acceptați: nu se numără nimic. */
   counted: boolean
+  /** Ce comenzi se numără la magazin: doar cele plătite sau livrate, ori orice comandă (Edinio). */
+  rule?: 'paid_or_delivered' | 'any'
 }
 type BillingData = {
   active: boolean; start_date: string | null; notice_sent_at: string | null; profile: Profile | null
@@ -78,6 +80,12 @@ export default function BillingTab() {
   if (loading && !data) return <div className="space-y-4 py-8"><Skeleton className="h-28" /><Skeleton className="h-40" /><Skeleton className="h-64" /></div>
   if (failed || !data) return <Callout tone="danger" className="my-8">{t('billing.load_failed')}</Callout>
 
+  // Regula se spune după magazinele omului: cea generală, cea a magazinelor Edinio sau amândouă
+  const rules = data.preview.filter(p => p.source !== 'google_ads').map(p => p.rule ?? 'paid_or_delivered')
+  const anyOrder = rules.includes('any')
+  const paidOrDelivered = !anyOrder || rules.includes('paid_or_delivered')
+  const termsLink = <Link href="/legal/terms#tarife" className={linkStyles}>{t('billing.terms_link')}</Link>
+
   const status = data.active
     ? t('billing.status_active', { date: fmt.day(data.start_date!) })
     : data.start_date ? t('billing.status_scheduled', { date: fmt.day(data.start_date) }) : t('billing.status_launch')
@@ -99,7 +107,8 @@ export default function BillingTab() {
             <p className="text-neutral-800">{status}</p>
             <p>{t('billing.grid_ron')}</p>
             <p>{t('billing.grid_eur')}</p>
-            <p>{t('billing.how_counted')} <Link href="/legal/terms#tarife" className={linkStyles}>{t('billing.terms_link')}</Link></p>
+            {paidOrDelivered && <p>{t('billing.how_counted')} {termsLink}</p>}
+            {anyOrder && <p>{t('billing.how_counted_any')}{!paidOrDelivered && <> {termsLink}</>}</p>}
             {data.preview.some(p => p.source === 'google_ads') && <p>{t('billing.how_counted_gomag')}</p>}
           </div>
         </Card>

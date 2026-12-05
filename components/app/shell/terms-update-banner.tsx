@@ -9,7 +9,8 @@ import { TERMS_VERSION } from '@/lib/auth/validation'
 // =============================================
 // Anunțul unei versiuni noi a Termenilor, pentru conturile care au acceptat
 // una mai veche. Nu oprește nimic: schimbările care cer acord expres (art.
-// 18.2) se aplică doar după ce omul o acceptă, pe /accept-terms. Ascuns cât
+// 18.2) se aplică doar după ce omul o acceptă, pe /accept-terms, iar cele de
+// preț după anunțul de 30 de zile (art. 9.6); pagina o spune la fiecare. Ascuns cât
 // administratorul este în contul clientului (n-o poate accepta în locul lui).
 // =============================================
 

@@ -9,8 +9,8 @@ import { COMMERCE_PLATFORMS } from '@/lib/commerce/platforms'
 import { salesSource } from '@/lib/commerce/attribution'
 import {
   buildConversionStatement, buildStatement, billable, conversionDayId, conversionDayOf, countsConversions, fromHontrio, isConversionDay,
-  lastDay, neededRates, periodBounds, periodDate, refundCredit, statementCurrency,
-  type BillingOrder, type ConversionDay, type CountedOrder, type Statement,
+  lastDay, neededRates, orderRule, periodBounds, periodDate, refundCredit, statementCurrency,
+  type BillingOrder, type ConversionDay, type CountedOrder, type OrderRule, type Statement,
 } from '@/lib/billing/statement'
 import { eurRatesOn } from '@/lib/billing/ecb'
 import { createInvoice, paymentStatus, smartBillConfig, SmartBillError, type InvoiceClient, type SmartBillConfig } from '@/lib/billing/smartbill'
@@ -107,7 +107,9 @@ export async function computeStatement(supabase: Supabase, store: StoreRow, peri
   const { from, to } = periodBounds(period, tz)
   const orders = await readAll<BillingOrder>((a, b) => supabase.from('commerce_orders').select(ORDER_COLUMNS)
     .eq('store_id', store.id).gte('placed_at', from).lt('placed_at', to).order('placed_at', { ascending: true }).range(a, b))
-  const { credit, adjusted } = await priorCredit(supabase, store.id, period, opts.ignoreStatementId)
+  // La Edinio se numără orice comandă, oricare i-ar fi starea; la celelalte, doar cele plătite sau livrate (art. 9.2)
+  const rule = orderRule(store.platform)
+  const { credit, adjusted } = await priorCredit(supabase, store.id, period, opts.ignoreStatementId, rule)
   const currency = statementCurrency(store.currency)
   const countStart = countFrom(period, startDate)
 
@@ -134,7 +136,7 @@ export async function computeStatement(supabase: Supabase, store: StoreRow, peri
   // Cursul se cere doar pentru comenzile din campaniile Hontrio. Cele din marketplace-uri (Trendyol în euro, de exemplu) nu au nevoie de el
   const rates = await eurRatesOn(neededRates(orders.filter(o => fromHontrio(o) && !excluded.has(o.id)), currency), rateDay(period))
   const statement = buildStatement({
-    period, storeCurrency: store.currency, timeZone: tz, orders, excluded,
+    period, storeCurrency: store.currency, timeZone: tz, orders, excluded, rule,
     startDate: countStart, rates, credit,
   })
   return { statement, adjusted }
@@ -142,9 +144,10 @@ export async function computeStatement(supabase: Supabase, store: StoreRow, peri
 
 /**
  * Lunile de dinainte ale magazinului: creditul rămas și cel din rândurile facturate care între timp nu mai trebuiau
- * numărate (comenzi rambursate, anulate sau contestate; la Gomag, zile contestate).
+ * numărate (comenzi rambursate, anulate sau contestate; la Gomag, zile contestate). Cu regula `any` (Edinio), starea
+ * unei comenzi nu o mai scoate din calcul: credit aduce doar o contestație acceptată.
  */
-async function priorCredit(supabase: Supabase, storeId: string, period: string, ignoreStatementId?: string): Promise<{ credit: number; adjusted: { id: string; value: number }[] }> {
+async function priorCredit(supabase: Supabase, storeId: string, period: string, ignoreStatementId?: string, rule: OrderRule = 'paid_or_delivered'): Promise<{ credit: number; adjusted: { id: string; value: number }[] }> {
   const { data: priorRows } = await supabase.from('billing_statements').select(STATEMENT_COLUMNS)
     .eq('store_id', storeId).lt('period', periodDate(period)).order('period', { ascending: true })
   const priors = (priorRows ?? []).map(r => parseStatement(r as Record<string, unknown>)).filter(r => r.id !== ignoreStatementId)
@@ -162,8 +165,8 @@ async function priorCredit(supabase: Supabase, storeId: string, period: string, 
         supabase.from('commerce_orders').select('id, state, payment_status').in('id', ids),
         supabase.from('billing_exclusions').select('order_id').in('order_id', ids),
       ])
-      // Rambursată, anulată sau scoasă din calcul după o contestație: se întoarce ca și credit
-      for (const o of now ?? []) if (!billable(o as { state: string; payment_status: string | null })) gone.add(o.id as string)
+      // Rambursată, anulată (unde regula ține cont de stare) sau scoasă din calcul după o contestație: se întoarce ca și credit
+      for (const o of now ?? []) if (!billable(o as { state: string; payment_status: string | null }, rule)) gone.add(o.id as string)
       for (const r of contested ?? []) gone.add(r.order_id as string)
     }
     if (dayDates.length) {
@@ -408,15 +411,19 @@ export async function startBilling(supabase: Supabase, startDate: string, adminI
   if (error) throw new Error(error.message)
   const { data: users } = await supabase.from('users').select('id, email_verified_at, role')
   const list = (users ?? []).filter(u => u.role !== 'admin')
+  // Cine are un magazin la care se numără orice comandă (Edinio) află regula din același anunț, cu 30 de zile înainte (art. 9.6)
+  const { data: stores } = await supabase.from('stores').select('user_id, platform').in('platform', [...COMMERCE_PLATFORMS])
+  const anyOrder = new Set((stores ?? []).filter(s => orderRule(s.platform as string) === 'any').map(s => s.user_id as string))
   if (list.length) {
     await supabase.from('notifications').insert(list.map(u => ({
       user_id: u.id, type: 'info', is_read: false,
-      title: storedMessage('billing.notif_notice_title'), message: storedMessage('billing.notif_notice_body', { date: startDate }),
+      title: storedMessage('billing.notif_notice_title'),
+      message: storedMessage(anyOrder.has(u.id as string) ? 'billing.notif_notice_body_any' : 'billing.notif_notice_body', { date: startDate }),
     })))
   }
   let emailed = 0
   for (const u of list.filter(x => x.email_verified_at)) {
-    if (await sendBillingEmail(u.id as string, (t, locale) => noticeMail(t, { start: dayLabel(startDate, locale) }))) emailed++
+    if (await sendBillingEmail(u.id as string, (t, locale) => noticeMail(t, { start: dayLabel(startDate, locale), anyOrder: anyOrder.has(u.id as string) }))) emailed++
     await sleep(600)
   }
   return { notified: list.length, emailed }

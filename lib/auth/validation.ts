@@ -13,9 +13,12 @@ export const EMAIL_MAX = 254
 /**
  * Versiunea Termenilor, a Politicii de confidențialitate și a DPA-ului acceptate la înscriere (sau pe /accept-terms,
  * după Google). 2026-11-22: regula Gomag de la art. 9.2 (taxa din conversiile Google Ads, lib/billing/statement.ts,
- * CONVERSIONS_TERMS_VERSION).
+ * CONVERSIONS_TERMS_VERSION). 2026-12-05: la magazinele Edinio se numără orice comandă venită dintr-o campanie
+ * Hontrio, oricare i-ar fi starea (art. 9.2 și 9.3, lib/billing/statement.ts, `orderRule`). Fiind o schimbare de
+ * preț, nu depinde de acceptare: se aplică de la pornirea facturării, al cărei anunț de 30 de zile o cuprinde
+ * (art. 9.6, lib/billing/run.ts, `startBilling`).
  */
-export const TERMS_VERSION = '2026-11-22'
+export const TERMS_VERSION = '2026-12-05'
 
 /**
  * Numele: 2–60 de litere (cu spații, cratimă, apostrof, punct), fără cifre,

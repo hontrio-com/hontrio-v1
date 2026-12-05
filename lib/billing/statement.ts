@@ -15,6 +15,10 @@ import { isHontrioUtm } from '@/lib/commerce/attribution'
 // comanda întreagă cu TVA și TVA-ul ei. TVA-ul se scoate cu raportul
 // (total − TVA) / total, deci o cotă la fel pe toată comanda.
 //
+// La magazinele Edinio se numără orice comandă venită dintr-o campanie Hontrio,
+// din clipa în care este plasată și oricare i-ar fi starea (`OrderRule`, art.
+// 9.2, Termenii din 2026-12-05). La celelalte, doar cele plătite sau livrate.
+//
 // Gomag nu dă sursa comenzii (lib/commerce/attribution.ts): acolo se numără
 // conversiile Google Ads ale campaniilor Hontrio, pe zile, înmulțite cu partea
 // netă din comenzile site-ului din aceeași lună (`netShare`) și cel mult cât
@@ -85,19 +89,37 @@ export function fromHontrio(o: Pick<BillingOrder, 'utm_campaign'>): boolean {
 }
 
 /**
- * Plătită sau livrată, nu anulată, refuzată ori rambursată (art. 9.2 c). O rambursare
- * parțială nu are suma în modelul comun, deci comanda nu se numără deloc (în favoarea omului).
+ * Ce comenzi venite din campaniile Hontrio se numără (art. 9.2):
+ * - `paid_or_delivered`: doar cele plătite sau livrate, fără cele anulate, refuzate ori rambursate (punctul c);
+ * - `any`: orice comandă, din clipa în care este plasată, oricare i-ar fi starea. Este regula magazinelor Edinio:
+ *   starea comenzii nu schimbă nimic, deci nici o anulare sau o rambursare de după factură nu mai aduce credit.
  */
-export function billable(o: Pick<BillingOrder, 'state' | 'payment_status'>): boolean {
+export type OrderRule = 'paid_or_delivered' | 'any'
+
+/** Regula după platforma magazinului. */
+export function orderRule(platform: string | null | undefined): OrderRule {
+  return platform === 'edinio' ? 'any' : 'paid_or_delivered'
+}
+
+/**
+ * Se numără? Cu regula `paid_or_delivered`: plătită sau livrată, nu anulată, refuzată ori rambursată (art. 9.2 c);
+ * o rambursare parțială nu are suma în modelul comun, deci comanda nu se numără deloc (în favoarea omului).
+ * Cu regula `any`: orice comandă.
+ */
+export function billable(o: Pick<BillingOrder, 'state' | 'payment_status'>, rule: OrderRule = 'paid_or_delivered'): boolean {
+  if (rule === 'any') return true
   if (o.state === 'cancelled' || o.state === 'refunded') return false
   const pay = (o.payment_status ?? '').trim().toLowerCase()
   if (pay.includes('refund') || pay === 'voided') return false
   return o.state === 'fulfilled' || pay === 'paid'
 }
 
-/** Încă nici plătită, nici livrată, dar nici anulată sau rambursată: se va număra când ajunge la client. */
-export function awaiting(o: Pick<BillingOrder, 'state' | 'payment_status'>): boolean {
-  if (billable(o) || o.state === 'cancelled' || o.state === 'refunded') return false
+/**
+ * Încă nici plătită, nici livrată, dar nici anulată sau rambursată: se va număra când ajunge la client.
+ * Cu regula `any` nu așteaptă nicio comandă, toate se numără de la plasare.
+ */
+export function awaiting(o: Pick<BillingOrder, 'state' | 'payment_status'>, rule: OrderRule = 'paid_or_delivered'): boolean {
+  if (billable(o, rule) || o.state === 'cancelled' || o.state === 'refunded') return false
   const pay = (o.payment_status ?? '').trim().toLowerCase()
   return !pay.includes('refund') && pay !== 'voided'
 }
@@ -201,6 +223,8 @@ export type StatementInput = {
   timeZone: string
   /** Comenzile lunii (după data plasării, în fusul magazinului). */
   orders: BillingOrder[]
+  /** Ce comenzi se numără, după platforma magazinului (`orderRule`). Fără ea, doar cele plătite sau livrate. */
+  rule?: OrderRule
   /** Comenzile scoase din calcul după o contestație. */
   excluded: Set<string>
   /** Facturarea pornește de la această zi („AAAA-LL-ZZ”): comenzile de dinainte nu se numără (art. 9.5). */
@@ -214,7 +238,7 @@ export type Statement = {
   currency: PricingCurrency
   sales: number
   orders: CountedOrder[]
-  /** Aduse de Hontrio, dar încă nelivrate și neplătite: nu intră în taxă, se arată doar ca să se știe de ele. */
+  /** Aduse de Hontrio, dar încă nelivrate și neplătite: nu intră în taxă, se arată doar ca să se știe de ele. Goală cu regula `any`. */
   waiting: CountedOrder[]
   /** Câte comenzi s-au numărat (la Gomag: câte conversii, rotunjit). */
   count: number
@@ -228,14 +252,15 @@ export type Statement = {
 
 export function buildStatement(input: StatementInput): Statement {
   const currency = statementCurrency(input.storeCurrency)
+  const rule = input.rule ?? 'paid_or_delivered'
   const startMs = Date.parse(localToUtcIso(`${input.startDate} 00:00:00`, input.timeZone) ?? `${input.startDate}T00:00:00Z`)
   const counted: CountedOrder[] = []
   const waiting: CountedOrder[] = []
   const missing = new Set<string>()
   for (const o of input.orders) {
     if (!fromHontrio(o) || input.excluded.has(o.id)) continue
-    const counts = billable(o)
-    if (!counts && !awaiting(o)) continue
+    const counts = billable(o, rule)
+    if (!counts && !awaiting(o, rule)) continue
     if (!(Date.parse(o.placed_at) >= startMs)) continue
     const value = orderValue(o)
     if (value <= 0) continue

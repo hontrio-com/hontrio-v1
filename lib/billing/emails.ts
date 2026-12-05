@@ -18,11 +18,16 @@ const BILLING_PAGE = `${APP_URL}/settings?tab=billing`
 const toBilling = (t: TFunction) => ({ label: t('billing.email_cta_billing'), href: BILLING_PAGE })
 
 /** Anunțul pornirii facturării, cu 30 de zile înainte (Termeni, art. 9.5). */
-export function noticeMail(t: TFunction, p: { start: string }): PilotMail {
+export function noticeMail(t: TFunction, p: { start: string; anyOrder?: boolean }): PilotMail {
   return {
     subject: t('billing.email_notice_subject', { date: p.start }),
     title: t('billing.email_notice_title', { date: p.start }),
-    paragraphs: [t('billing.email_notice_body', { date: p.start }), t('billing.email_notice_grid'), t('billing.email_notice_exit')],
+    paragraphs: [
+      t('billing.email_notice_body', { date: p.start }),
+      // Cine are un magazin Edinio află aici că la el se numără orice comandă (Termeni, art. 9.2; anunțul de la art. 9.6)
+      ...(p.anyOrder ? [t('billing.email_notice_any')] : []),
+      t('billing.email_notice_grid'), t('billing.email_notice_exit'),
+    ],
     cta: toBilling(t),
   }
 }

@@ -20,8 +20,14 @@ import { Consent, LegalText } from '../_components/legal'
 //   iar omul o poate accepta acum sau mai târziu (nu oprește nimic).
 // =============================================
 
-/** Schimbările versiunii de acum (TERMS_VERSION), în ordinea din Termeni. */
-const CHANGES = ['auth.terms_update_gomag', 'auth.terms_update_support'] as const
+/**
+ * Schimbările fiecărei versiuni, în ordinea din Termeni: omul le vede pe cele de după versiunea acceptată de el.
+ * Fiecare text spune și când i se aplică schimbarea (după acceptare sau, la o schimbare de preț, după anunț).
+ */
+const CHANGES = [
+  { version: '2026-11-22', keys: ['auth.terms_update_gomag', 'auth.terms_update_support'] },
+  { version: '2026-12-05', keys: ['auth.terms_update_edinio'] },
+] as const
 
 export default function AcceptTermsPage() {
   const { t, intlLocale } = useT()
@@ -36,6 +42,7 @@ export default function AcceptTermsPage() {
   const accepted = (session?.user as { termsVersion?: string | null } | undefined)?.termsVersion
   const updating = typeof accepted === 'string' && accepted < TERMS_VERSION
   const date = new Intl.DateTimeFormat(intlLocale, { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${TERMS_VERSION}T00:00:00Z`))
+  const changes = CHANGES.filter(c => typeof accepted !== 'string' || accepted < c.version).flatMap(c => [...c.keys])
 
   const showToast = (msg: string, type: 'success' | 'error') => { setToast({ message: msg, type }); setTimeout(() => setToast(null), 5000) }
 
@@ -76,7 +83,7 @@ export default function AcceptTermsPage() {
         <form onSubmit={handleSubmit} className="space-y-5">
           {updating && (
             <ul className="list-disc space-y-2 pl-5 text-[13px] leading-relaxed text-neutral-600">
-              {CHANGES.map(key => <li key={key}>{t(key)}</li>)}
+              {changes.map(key => <li key={key}>{t(key)}</li>)}
             </ul>
           )}
           <div className="space-y-2.5">

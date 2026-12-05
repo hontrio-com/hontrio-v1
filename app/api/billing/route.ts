@@ -7,7 +7,7 @@ import { logApiError } from '@/lib/logger'
 import { COMMERCE_PLATFORMS } from '@/lib/commerce/platforms'
 import { salesSource } from '@/lib/commerce/attribution'
 import { billingActive, todayRo } from '@/lib/billing/schedule'
-import { countsConversions } from '@/lib/billing/statement'
+import { countsConversions, orderRule } from '@/lib/billing/statement'
 import { billingConfig, computeStatement, parseStatement, STATEMENT_COLUMNS, STORE_COLUMNS, type StoreRow } from '@/lib/billing/run'
 
 // =============================================
@@ -49,6 +49,8 @@ export async function GET() {
           store_id: store.id, store_name: store.store_name || store.store_url, period, currency: statement.currency,
           sales: statement.sales, fee: statement.fee, orders: statement.orders, waiting: statement.waiting, count: statement.count,
           source, counted: source === 'store_orders' || conversionsAllowed,
+          // Ce comenzi se numără la acest magazin (Edinio: orice comandă), ca pagina să spună regula potrivită
+          rule: orderRule(store.platform),
         })
       } catch (err) {
         logApiError(ROUTE, 500, 'Luna în curs nu s-a putut socoti', { storeId: store.id, error: err instanceof Error ? err.message : String(err) })
