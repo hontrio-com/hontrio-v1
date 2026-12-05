@@ -1,9 +1,9 @@
 import { createAdminClient } from '@/lib/supabase/admin'
 import { storedMessage } from '@/lib/i18n/stored'
 import { logError } from '@/lib/logger'
-import { GoogleAdsApiError } from '@/lib/google/ads'
+import { formatCustomerId, GoogleAdsApiError } from '@/lib/google/ads'
 import { storeAdsAccount } from '@/lib/google/accounts'
-import { getAccessTokenForUser, GoogleAuthError } from '@/lib/google/oauth'
+import { getAccessTokenForUser, googleAuthMessage, GoogleAuthError } from '@/lib/google/oauth'
 import { normalizeItemId, MAX_LISTING_ITEMS } from '@/lib/google/operations'
 import { fetchCampaignDays, fetchCampaignStates, fetchProductDays, fetchSearchTerms, type CampaignDay, type CampaignState, type ProductDay } from '@/lib/google/reporting'
 import type { Account } from '@/lib/google/launch'
@@ -18,7 +18,7 @@ import { localToUtcIso, ROMANIA_TZ } from '@/lib/commerce/time'
 import { readAll } from '@/lib/ads/read-all'
 import { addDays, dayStr, daysBetween, isTransientGoogleError, refreshFrom, todayWindow, DAY_MS, MISSED_PASS_MS, PROPOSAL_TTL_DAYS } from '@/lib/ads/schedule'
 import { alertBudgetSpent, alertLossStop, alertPilotBlocked, alertProposals, alertProtectionFailed } from '@/lib/ads/alerts'
-import { loadPlanContext, STORE_PLAN_COLUMNS, type PlanContext, type PlanStore } from '@/lib/campaigns/context'
+import { loadPlanContext, planReadErrors, STORE_PLAN_COLUMNS, type PlanContext, type PlanStore } from '@/lib/campaigns/context'
 import { brandTerms } from '@/lib/campaigns/plan'
 import { syncMerchant, type MerchantLabels } from '@/lib/merchant/sync'
 import { pilotPausedFor } from '@/lib/admin/pilot-pause'
@@ -54,6 +54,12 @@ export async function loadCampaigns(supabase: Supabase, storeId: string): Promis
   return (data ?? []).map(r => parseCampaign(r as Record<string, unknown>))
 }
 
+/**
+ * Campania e în contul Google Ads dat. Una lansată în alt cont decât cel folosit acum de magazin nu primește
+ * nicio cerere: ar merge în contul greșit, iar Google ar refuza-o (RESOURCE_NOT_FOUND), zi de zi.
+ */
+export const inAccount = (c: Pick<CampaignRow, 'customer_id'>, customerId: string) => !c.customer_id || c.customer_id === customerId
+
 /** O propunere deschisă de același fel se reîmprospătează, nu se dublează. */
 async function propose(supabase: Supabase, store: PlanStore, p: Proposal) {
   const reason = storedMessage(p.reason.key, p.reason.params)
@@ -68,7 +74,11 @@ async function propose(supabase: Supabase, store: PlanStore, p: Proposal) {
   return true
 }
 
-export type ApplyEnv = { supabase: Supabase; store: PlanStore; ctx: PlanContext; token: string; acc: Account; campaigns: CampaignRow[] }
+export type ApplyEnv = {
+  supabase: Supabase; store: PlanStore; ctx: PlanContext; token: string; acc: Account; campaigns: CampaignRow[]
+  /** Planul s-a citit cu erori (vânzări, grupe…): arborii de produse nu se refac pe el. */
+  degraded?: boolean
+}
 
 /**
  * Pune arborii de produse ai campaniilor la zi cu planul (alegerile omului, stocul, pilotul)
@@ -76,8 +86,10 @@ export type ApplyEnv = { supabase: Supabase; store: PlanStore; ctx: PlanContext;
  * celelalte, care le lasă produsele afară.
  */
 export async function reconcileProducts(env: ApplyEnv): Promise<number> {
+  // Pe un plan citit cu erori (de pildă fără grupe) arborii s-ar reface greșit: rămân cum sunt până la o citire bună
+  if (env.degraded) return 0
   let changed = 0
-  const running = env.campaigns.filter(x => x.status === 'active' || x.status === 'paused')
+  const running = env.campaigns.filter(x => (x.status === 'active' || x.status === 'paused') && inAccount(x, env.acc.customer_id))
   const ordered = [...running.filter(c => c.product_group_id), ...running.filter(c => !c.product_group_id)]
   for (const c of ordered) {
     const members = c.product_group_id ? groupItems(env.ctx.plan, env.ctx.assigned, c.product_group_id) : null
@@ -116,7 +128,7 @@ export async function applyAndLog(env: ApplyEnv, kind: ActionKind, campaignId: s
   } catch (err) {
     const error = err instanceof ApplyError ? err.stored
       : err instanceof GoogleAdsApiError ? storedMessage('sync.apply_google_error', { code: err.errorCode || String(err.httpStatus), detail: err.message.slice(0, 300) })
-      : err instanceof GoogleAuthError ? storedMessage('sync.google_access_revoked')
+      : err instanceof GoogleAuthError ? googleAuthMessage(err)
       : null
     if (error === null) throw err
     const now = new Date().toISOString()
@@ -130,17 +142,79 @@ export async function applyAndLog(env: ApplyEnv, kind: ActionKind, campaignId: s
 export async function loadApplyEnv(supabase: Supabase, storeId: string): Promise<ApplyEnv | { error: string }> {
   const { data: store } = await supabase.from('stores').select(STORE_PLAN_COLUMNS).eq('id', storeId).maybeSingle<PlanStore>()
   if (!store) return { error: storedMessage('sync.store_read_failed') }
-  const { context } = await loadPlanContext(supabase, store.user_id, store)
+  const { context, errors } = await loadPlanContext(supabase, store.user_id, store)
   if (!context || !context.account) return { error: storedMessage('sync.apply_no_account') }
+  // Oprirea sau repornirea unei campanii merge și pe un plan citit cu erori; arborii de produse, nu
+  const failedReads = planReadErrors(errors)
+  if (failedReads.length) logError('autopilot', 'Planul s-a citit cu erori; arborii de produse nu se refac pe el', { storeId, errors: failedReads.slice(0, 5) })
   let token: string
   try {
     token = await getAccessTokenForUser(store.user_id)
   } catch (err) {
-    if (err instanceof GoogleAuthError) return { error: storedMessage('sync.google_access_revoked') }
+    if (err instanceof GoogleAuthError) return { error: googleAuthMessage(err) }
     throw err
   }
   const acc: Account = { customer_id: context.account.customer_id, login_customer_id: context.account.login_customer_id }
-  return { supabase, store, ctx: context, token, acc, campaigns: await loadCampaigns(supabase, storeId) }
+  return { supabase, store, ctx: context, token, acc, campaigns: await loadCampaigns(supabase, storeId), degraded: failedReads.length > 0 }
+}
+
+// ─── Un singur lucrător pe magazin ──────────────────────────────────────────
+
+/** Cât ține rezervarea unui magazin dacă trecerea moare fără s-o elibereze (o funcție rulează cel mult 300 de secunde). */
+const PASS_LEASE_MS = 6 * 60_000
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
+
+/**
+ * Rezervă magazinul pentru o trecere a pilotului sau pentru refacerea arborilor de produse (migrations/054).
+ * Condiția e atomică: din două porniri în același minut (cronul și butonul din Admin, o aprobare în timpul
+ * trecerii) exact una primește magazinul. Întoarce marca rezervării; `null` = lucrează altcineva (sau magazinul
+ * nu există); `undefined` = rezervarea n-a putut fi scrisă, iar atunci se lucrează fără ea, ca înainte.
+ */
+async function claimStore(supabase: Supabase, storeId: string): Promise<string | null | undefined> {
+  const at = new Date()
+  const stale = new Date(at.getTime() - PASS_LEASE_MS).toISOString()
+  const { data, error } = await supabase.from('stores').update({ ads_pass_started_at: at.toISOString() })
+    .eq('id', storeId).or(`ads_pass_started_at.is.null,ads_pass_started_at.lt."${stale}"`).select('id')
+  if (error) {
+    logError('autopilot', 'Magazinul nu s-a putut rezerva pentru pilot', { storeId, error: error.message })
+    return undefined
+  }
+  return data?.length ? at.toISOString() : null
+}
+
+/** Eliberează doar rezervarea proprie: una expirată și luată între timp de altcineva rămâne a lui. */
+async function releaseStore(supabase: Supabase, storeId: string, lease: string | undefined) {
+  if (!lease) return
+  const { error } = await supabase.from('stores').update({ ads_pass_started_at: null }).eq('id', storeId).eq('ads_pass_started_at', lease)
+  if (error) logError('autopilot', 'Rezervarea magazinului nu s-a putut elibera', { storeId, error: error.message })
+}
+
+/**
+ * Arborii de produse puși la zi după o schimbare făcută de om (repornire, aprobare, regulile unei grupe).
+ * Schimbarea e deja făcută: o eroare aici n-o anulează și nu ajunge la om ca eșec; rămâne în erori, iar
+ * următoarea trecere a pilotului reface arborii. Cât lucrează pilotul pe magazin se așteaptă puțin: două
+ * refaceri deodată s-ar călca (fiecare șterge și recreează aceleași noduri).
+ */
+export async function reconcileAfterChange(env: ApplyEnv, route: string): Promise<'done' | 'busy' | 'failed'> {
+  const storeId = env.store.id
+  let lease = await claimStore(env.supabase, storeId)
+  for (let i = 0; lease === null && i < 10; i++) {
+    await sleep(2000)
+    lease = await claimStore(env.supabase, storeId)
+  }
+  if (lease === null) {
+    logError(route, 'Arborii de produse au rămas pentru următoarea trecere: pilotul lucra pe magazin', { storeId, userId: env.store.user_id })
+    return 'busy'
+  }
+  try {
+    await reconcileProducts(env)
+    return 'done'
+  } catch (err) {
+    logError(route, 'Arborii de produse n-au putut fi puși la zi', { storeId, userId: env.store.user_id, error: err instanceof Error ? err.message : String(err) })
+    return 'failed'
+  } finally {
+    await releaseStore(env.supabase, storeId, lease)
+  }
 }
 
 /**
@@ -162,6 +236,23 @@ export async function labelsForStore(supabase: Supabase, store: PlanStore, conte
  */
 export async function runAutopilot(storeId: string, opts: { deadline?: number; first?: boolean } = {}): Promise<AutopilotResult> {
   const supabase = createAdminClient()
+  // O singură trecere pe magazin: cronul și butonul din Admin pot porni în același minut
+  const lease = await claimStore(supabase, storeId)
+  if (lease === null) {
+    const { data } = await supabase.from('stores').select('id').eq('id', storeId).maybeSingle()
+    return data ? { ok: true, note: 'locked' } : { ok: false, note: 'no_store' }
+  }
+  try {
+    return await runPass(supabase, storeId, opts)
+  } finally {
+    await releaseStore(supabase, storeId, lease)
+  }
+}
+
+/** Cât timp rămân campanii pornite pe care Hontrio nu le poate citi, omul primește din nou avertismentul doar după atât. */
+const UNMANAGED_ALERT_GAP_MS = 7 * DAY_MS
+
+async function runPass(supabase: Supabase, storeId: string, opts: { deadline?: number; first?: boolean }): Promise<AutopilotResult> {
   const nowMs = Date.now()
   const now = new Date(nowMs)
   const { data: store } = await supabase.from('stores').select(`${STORE_PLAN_COLUMNS}, ads_synced_at, ads_sync_error, billing_suspended_at`).eq('id', storeId).maybeSingle<PilotStore>()
@@ -173,10 +264,14 @@ export async function runAutopilot(storeId: string, opts: { deadline?: number; f
     return { ok: false, note: 'billing_suspended' }
   }
 
+  // Campanii pornite într-un cont Google Ads pe care magazinul nu-l mai folosește: Hontrio nu le poate citi sau
+  // opri. Rămâne scris pe magazin la sfârșitul oricărei treceri, chiar dacă restul ei a mers bine
+  let unmanaged: string | null = null
   /** Trecerea zilei s-a făcut (și cu o eroare care nu trece singură): următoarea, peste ~20 de ore. */
   const finish = async (note: string, error: string | null = null) => {
-    await supabase.from('stores').update({ ads_synced_at: now.toISOString(), ads_sync_error: error }).eq('id', storeId)
-    return { ok: error === null, note }
+    const shown = error ?? unmanaged
+    await supabase.from('stores').update({ ads_synced_at: now.toISOString(), ads_sync_error: shown }).eq('id', storeId)
+    return { ok: shown === null, note: error === null && unmanaged ? `${note} other_account` : note }
   }
   /** Trecerea se reia la ora următoare (cronul ia întâi magazinele netrecute de cel mai mult timp). */
   const retry = async (note: string, error: string | null) => {
@@ -196,6 +291,20 @@ export async function runAutopilot(storeId: string, opts: { deadline?: number; f
     }
     return transient ? retry(note, error) : finish(note, error)
   }
+  /**
+   * Planul, doar dacă s-a citit întreg. Pe unul cu citiri căzute (vânzările, grupele) limita de pierdere și
+   * listele de produse ies altele decât cele adevărate: pilotul nu oprește și nu reface nimic pe el, ci reia
+   * trecerea la ora următoare.
+   */
+  const readPlan = async (): Promise<PlanContext | AutopilotResult> => {
+    const { context, errors } = await loadPlanContext(supabase, store.user_id, store)
+    const failed = planReadErrors(errors)
+    if (failed.length) {
+      logError('autopilot', 'Planul s-a citit cu erori; trecerea se reia la ora următoare', { storeId, errors: failed.slice(0, 5) })
+      return blocked('plan_read', storedMessage('campaigns.pilot_error_plan'), true)
+    }
+    return context ?? retry('no_plan', null)
+  }
 
   // Oprirea de urgență (pentru toți, pentru acest cont sau cont suspendat): pilotul doar citește cifrele,
   // fără nicio schimbare în Google Ads sau în Merchant Center (lib/admin/pilot-pause.ts)
@@ -205,6 +314,14 @@ export async function runAutopilot(storeId: string, opts: { deadline?: number; f
   // Merchant Center merge și fără cont Google Ads ales (stările ofertelor ajută și înainte de lansare)
   if (!account) {
     if (!paused) await runMerchant(supabase, store, null, null, opts.deadline)
+    // Campanii pornite, dar magazinul nu mai are un cont Google Ads pe care Hontrio îl poate citi: merg fără
+    // oprirea de siguranță. Omul află, iar trecerea nu se încheie cu bine
+    const orphaned = (await loadCampaigns(supabase, storeId)).filter(c => c.status === 'active')
+    if (orphaned.length) {
+      await alertPilotBlocked(supabase, store.user_id, storeName, new Date(nowMs - UNMANAGED_ALERT_GAP_MS).toISOString())
+      const lost = orphaned[0].customer_id
+      return finish('no_account_live', storedMessage('campaigns.pilot_error_no_account', { account: lost ? formatCustomerId(lost) : '—' }))
+    }
     return finish(paused ? 'paused' : 'no_account')
   }
 
@@ -228,17 +345,27 @@ export async function runAutopilot(storeId: string, opts: { deadline?: number; f
     const days = await fetchCampaignDays(token, acc, from, yesterday)
     await saveCampaignDays(supabase, storeId, acc, days, syncedAt)
 
-    let campaigns = await loadCampaigns(supabase, storeId)
+    // Doar campaniile din contul magazinului. Cele lansate în alt cont (magazinul a trecut la alt cont Google Ads)
+    // nu primesc nicio cerere; dacă sunt pornite, merg fără oprirea de siguranță, iar omul află
+    const ownCampaigns = async () => (await loadCampaigns(supabase, storeId)).filter(c => inAccount(c, acc.customer_id))
+    const everything = await loadCampaigns(supabase, storeId)
+    let campaigns = everything.filter(c => inAccount(c, acc.customer_id))
+    const strays = everything.filter(c => c.status === 'active' && !inAccount(c, acc.customer_id))
+    if (strays.length) {
+      unmanaged = storedMessage('campaigns.pilot_error_other_account', { account: formatCustomerId(strays[0].customer_id!) })
+      await alertPilotBlocked(supabase, store.user_id, storeName, new Date(nowMs - UNMANAGED_ALERT_GAP_MS).toISOString())
+    }
     const google = new Map<string, CampaignState>()
     if (campaigns.length) {
       const states = await fetchCampaignStates(token, acc, campaigns.map(c => c.google_campaign_id!))
       for (const s of states) google.set(s.id, s)
       await syncStates(supabase, store, campaigns, states, syncedAt)
-      campaigns = await loadCampaigns(supabase, storeId)
+      campaigns = await ownCampaigns()
     }
 
-    let { context } = await loadPlanContext(supabase, store.user_id, store)
-    if (!context) return retry('no_plan', null)
+    const firstPlan = await readPlan()
+    if ('note' in firstPlan) return firstPlan
+    let context = firstPlan
     const env: ApplyEnv = { supabase, store, ctx: context, token, acc, campaigns }
 
     const flagged = new Set<string>()
@@ -247,11 +374,13 @@ export async function runAutopilot(storeId: string, opts: { deadline?: number; f
       flagged.add(p.campaign_id!)
       await protect(env, p, storeName)
     }
-    if (flagged.size) env.campaigns = campaigns = await loadCampaigns(supabase, storeId)
+    if (flagged.size) env.campaigns = campaigns = await ownCampaigns()
 
     // ── 2. Restul datelor zilei: auditul, cifrele pe produs, termenii de căutare, Merchant Center ──
-    const { data: auditRow } = await supabase.from('google_audits').select('checked_at, customer_id').eq('store_id', storeId).maybeSingle()
-    const auditFresh = !!auditRow && nowMs - Date.parse(auditRow.checked_at) < AUDIT_FRESH_MS * 0.8 && auditRow.customer_id === account.customer_id
+    // Proaspăt = un rezultat bun recent al contului de acum. O citire nereușită nu îl ține loc: se încearcă din nou
+    const { data: auditRow } = await supabase.from('google_audits').select('checked_at, customer_id, version:result->version').eq('store_id', storeId).maybeSingle()
+    const auditFresh = !!auditRow && Number((auditRow as { version?: unknown }).version) === 1
+      && nowMs - Date.parse(auditRow.checked_at) < AUDIT_FRESH_MS * 0.8 && auditRow.customer_id === account.customer_id
     if (!auditFresh) await runAudit(supabase, store)
 
     // Contul fără buget: campaniile noastre sunt pornite, dar Google nu le arată, iar doar omul poate adăuga bani.
@@ -295,9 +424,9 @@ export async function runAutopilot(storeId: string, opts: { deadline?: number; f
     // produselor depind de ele; cifrele pe produs le citește bucla direct din bază
     const merchantChanged = await runMerchant(supabase, store, context, campaigns, opts.deadline)
     if (merchantChanged !== 0) {
-      ;({ context } = await loadPlanContext(supabase, store.user_id, store))
-      if (!context) return retry('no_plan', null)
-      env.ctx = context
+      const again = await readPlan()
+      if ('note' in again) return again
+      env.ctx = context = again
     }
     if (opts.deadline && Date.now() > opts.deadline) {
       // Oprirea de siguranță a rulat; bucla se reia la ora următoare
@@ -312,10 +441,10 @@ export async function runAutopilot(storeId: string, opts: { deadline?: number; f
       await applyAndLog(env, 'end', c.id, { scheduled: true }, { source: 'autopilot', reason: storedMessage('campaigns.reason_end_scheduled') })
     }
     if (overdue.length) {
-      ;({ context } = await loadPlanContext(supabase, store.user_id, store))
-      if (!context) return retry('no_plan', null)
-      env.ctx = context
-      env.campaigns = campaigns = await loadCampaigns(supabase, storeId)
+      const again = await readPlan()
+      if ('note' in again) return again
+      env.ctx = context = again
+      env.campaigns = campaigns = await ownCampaigns()
     }
 
     // ── 3. Bucla de optimizare ─────────────────────────────────────────────
@@ -340,9 +469,10 @@ export async function runAutopilot(storeId: string, opts: { deadline?: number; f
       }
       // Produsele scoase de pilot și campaniile trecute la PMax schimbă planul: arborii se refac pe planul nou
       if (applied) {
-        ;({ context } = await loadPlanContext(supabase, store.user_id, store))
-        if (context) env.ctx = context
-        env.campaigns = await loadCampaigns(supabase, storeId)
+        const again = await readPlan()
+        if ('note' in again) return again
+        env.ctx = context = again
+        env.campaigns = await ownCampaigns()
       }
       await reconcileProducts(env)
     }
@@ -363,7 +493,11 @@ export async function runAutopilot(storeId: string, opts: { deadline?: number; f
       if (err.code === 'invalid_grant') return finish('google_auth', storedMessage('sync.google_access_revoked'))
       return blocked('google_auth', storedMessage('campaigns.pilot_error_token', { code: err.code }), true)
     }
-    throw err
+    // O eroare neașteptată rămâne și pe magazin (pagina Campanii și lista din Admin o arată), nu doar în jurnal;
+    // trecerea se reia la ora următoare, iar după o zi fără nicio trecere omul află că oprirea de siguranță n-a rulat
+    const message = err instanceof Error ? err.message : String(err)
+    logError('autopilot', 'Trecerea pilotului a aruncat o eroare', { storeId, userId: store.user_id, error: message })
+    return blocked(`error ${message.slice(0, 140)}`, storedMessage('campaigns.pilot_error_unexpected'), true)
   }
 }
 
@@ -494,7 +628,8 @@ async function runMerchant(supabase: Supabase, store: PlanStore, context: PlanCo
     // Eticheta Hontrio doar cât timp un arbore filtrează după ea (cataloage peste limita listei de ID-uri)
     const labels = await labelsForStore(supabase, store, context, campaigns)
     const r = await syncMerchant(store.id, { auditMerchantId: context?.audit?.result?.merchant_id ?? null, labels, deadline })
-    return r.ok ? r.changed : 0
+    // Lista tăiată de timp: ce s-a scris schimbă planul, iar restul rămâne pe trecerea următoare
+    return r.ok ? (r.complete ? r.changed : -1) : 0
   } catch (err) {
     logError('autopilot', 'Sincronizarea Merchant Center a eșuat', { storeId: store.id, error: err instanceof Error ? err.message : String(err) })
     return -1

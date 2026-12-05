@@ -47,7 +47,8 @@ export async function GET(request: Request) {
     id: string; platform: string; store_name: string | null; store_url: string; currency: string | null
     country: string | null; language: string | null; connection_status: string | null; sync_status: string | null
     last_sync_at: string | null; last_error: string | null; platform_data: unknown
-  }>(supabase, userId, 'id, platform, store_name, store_url, currency, country, language, connection_status, sync_status, last_sync_at, last_error, platform_data')
+    sync_failures: number | null; next_sync_at: string | null
+  }>(supabase, userId, 'id, platform, store_name, store_url, currency, country, language, connection_status, sync_status, last_sync_at, last_error, platform_data, sync_failures, next_sync_at')
   if (eStore) {
     logApiError(ROUTE, 500, 'Eroare la citirea magazinului', { userId, error: eStore.message })
     return NextResponse.json({ error: t('sync.store_read_failed') }, { status: 500 })

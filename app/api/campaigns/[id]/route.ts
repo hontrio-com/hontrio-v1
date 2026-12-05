@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth/auth.config'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { logApiError } from '@/lib/logger'
-import { applyAndLog, loadApplyEnv, reconcileProducts } from '@/lib/ads/autopilot'
+import { applyAndLog, loadApplyEnv, reconcileAfterChange } from '@/lib/ads/autopilot'
 import { translateStored } from '@/lib/i18n/stored'
 import { getT } from '@/lib/i18n/server'
 
@@ -14,6 +14,8 @@ import { getT } from '@/lib/i18n/server'
 // =============================================
 
 const ROUTE = '/api/campaigns/[id]'
+
+export const maxDuration = 120
 
 export async function PATCH(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const t = await getT()
@@ -47,7 +49,8 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
   }
   if (kind === 'enable') {
     env.campaigns = env.campaigns.map(c => (c.id === campaign.id ? { ...c, status: 'active' } : c))
-    await reconcileProducts(env)
+    // Campania e deja pornită: o eroare la arborii de produse nu se întoarce ca eșec (pilotul îi reface la următoarea trecere)
+    await reconcileAfterChange(env, ROUTE)
   }
   return NextResponse.json({ status: body.status })
 }

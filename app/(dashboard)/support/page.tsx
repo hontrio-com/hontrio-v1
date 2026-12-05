@@ -169,7 +169,8 @@ export default function SupportPage() {
       // Linkurile atașamentelor expiră: le luăm proaspete, odată cu tichetul
       if (d.ticket) setSelected(s => (s?.id === ticket.id ? { ...s, ...d.ticket } : s))
       setReplies(d.replies || [])
-      setTickets(prev => prev.map(x => x.id === ticket.id ? { ...x, has_unread: false } : x))
+      // Serverul spune dacă l-a trecut drept citit (administratorul din contul clientului nu citește în locul lui)
+      if (d.marked_read !== false) setTickets(prev => prev.map(x => x.id === ticket.id ? { ...x, has_unread: false } : x))
     } catch {}
   }
 

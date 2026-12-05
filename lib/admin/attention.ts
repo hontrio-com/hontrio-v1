@@ -51,9 +51,10 @@ export async function attentionItems(supabase: Supabase, nowMs: number = Date.no
     supabase.from('google_connections').select('user_id, status, last_error, updated_at'),
     supabase.from('tickets').select('id, user_id, subject, created_at').eq('status', 'open'),
     supabase.from('billing_statements').select('id, user_id, store_name, period, due_date').eq('status', 'invoiced').lt('due_date', todayRo()),
-    // Erorile serverului încă nerezolvate, apărute în ultima zi (cele mai dese, cel mult 10)
+    // Erorile serverului încă nerezolvate, apărute în ultima zi (cele mai dese). Limita e largă cu rost: cu una
+    // mică, o eroare ieșea din listă când alta o depășea la număr, iar alerta ei părea rezolvată, apoi nouă.
     supabase.from('error_events').select('fingerprint, route, message, count, last_seen_at').is('resolved_at', null)
-      .gte('last_seen_at', new Date(nowMs - DAY).toISOString()).order('count', { ascending: false }).limit(10),
+      .gte('last_seen_at', new Date(nowMs - DAY).toISOString()).order('count', { ascending: false }).order('fingerprint').limit(50),
   ])
   for (const res of [usersRes, storesRes, connRes, ticketsRes, overdueRes]) if (res.error) throw new Error(res.error.message)
 

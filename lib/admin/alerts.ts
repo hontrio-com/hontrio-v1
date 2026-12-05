@@ -62,35 +62,34 @@ export async function runAlerts(supabase: Supabase, opts: { dryRun?: boolean } =
   const reminders: string[] = []
   for (const [key] of current) {
     const seen = memory.get(key)
-    if (!seen || seen.resolved_at) fresh.push(key)
-    else if (!seen.last_sent_at || now.getTime() - Date.parse(String(seen.last_sent_at)) > REMIND_MS) reminders.push(key)
+    // Fără oră de trimitere = e-mailul ei nu a plecat încă: rămâne „nouă” până pleacă
+    if (!seen || seen.resolved_at || !seen.last_sent_at) fresh.push(key)
+    else if (now.getTime() - Date.parse(String(seen.last_sent_at)) > REMIND_MS) reminders.push(key)
   }
   const resolved = [...memory.values()].filter(k => !k.resolved_at && !current.has(String(k.key))).map(k => k)
 
   if (opts.dryRun) return { fresh: fresh.length, reminders: reminders.length, resolved: resolved.length, sent: 0 }
 
-  // Ce se ține minte: problemele de acum (cele trimise acum primesc ora trimiterii) și cele rezolvate.
+  // Ce se ține minte: problemele de acum. Ora trimiterii se scrie abia după ce e-mailul a plecat (mai jos):
+  // una nouă rămâne fără oră, una veche își păstrează ora, așa că trecerea următoare le trimite din nou.
   // Toate rândurile au aceleași câmpuri: la scrierea în bloc, un câmp lipsă ar deveni NULL
   const rows = [...current].map(([key, p]) => {
     const seen = memory.get(key)
-    const sentNow = fresh.includes(key) || reminders.includes(key)
     return {
       key, severity: p.severity, title: p.item?.kind ?? `health_${p.check}`, detail: p.item?.detail ?? null,
       first_seen_at: seen && !seen.resolved_at ? String(seen.first_seen_at) : nowIso, last_seen_at: nowIso,
-      last_sent_at: sentNow ? nowIso : (seen?.last_sent_at as string | null | undefined) ?? null, resolved_at: null,
+      last_sent_at: fresh.includes(key) ? null : (seen?.last_sent_at as string | null | undefined) ?? null, resolved_at: null,
     }
   })
   if (rows.length) {
     const { error } = await supabase.from('admin_alerts').upsert(rows, { onConflict: 'key' })
     if (error) logError('admin/alerts', 'Alertele nu s-au putut ține minte', { error: error.message })
   }
-  if (resolved.length) {
-    await supabase.from('admin_alerts').update({ resolved_at: nowIso }).in('key', resolved.map(r => String(r.key)))
-  }
   if (!fresh.length && !reminders.length && !resolved.length) return { fresh: 0, reminders: 0, resolved: 0, sent: 0 }
 
   let sent = 0
-  for (const admin of await admins(supabase)) {
+  const recipients = await admins(supabase)
+  for (const admin of recipients) {
     const t = tFor(admin.locale)
     const describe = (key: string): Problem => {
       const p = current.get(key)!
@@ -112,6 +111,22 @@ export async function runAlerts(supabase: Supabase, opts: { dryRun?: boolean } =
     const button = `<div style="text-align:center;margin-top:8px"><a href="${escHtml(`${APP_URL}/admin/attention`)}" style="display:inline-block;background:#171717;color:#ffffff;font-size:14px;font-weight:500;padding:12px 28px;border-radius:8px;text-decoration:none">${escHtml(t('admin.alert_open'))}</a></div>`
     const subject = fresh.length ? t('admin.alert_subject_new', { count: fresh.length }) : reminders.length ? t('admin.alert_subject_still', { count: reminders.length }) : t('admin.alert_subject_resolved', { count: resolved.length })
     if (await sendEmail({ to: admin.email, subject, html: emailWrapper(sections + button, admin.locale), kind: 'admin_alert', userId: admin.id })) sent++
+  }
+
+  // Anunțat = a plecat cel puțin un e-mail (sau nu are cui să plece). Altfel nimic nu se bifează și trecerea
+  // următoare, peste 15 minute, încearcă din nou cu aceleași probleme.
+  if (recipients.length && !sent) {
+    logError('admin/alerts', 'E-mailul de alertă nu a plecat către niciun administrator', { fresh: fresh.length, reminders: reminders.length, resolved: resolved.length })
+    return { fresh: fresh.length, reminders: reminders.length, resolved: resolved.length, sent }
+  }
+  const announced = [...fresh, ...reminders]
+  if (announced.length) {
+    const { error } = await supabase.from('admin_alerts').update({ last_sent_at: nowIso }).in('key', announced)
+    if (error) logError('admin/alerts', 'Ora trimiterii alertelor nu s-a putut scrie', { error: error.message })
+  }
+  if (resolved.length) {
+    const { error } = await supabase.from('admin_alerts').update({ resolved_at: nowIso }).in('key', resolved.map(r => String(r.key)))
+    if (error) logError('admin/alerts', 'Alertele rezolvate nu s-au putut bifa', { error: error.message })
   }
   return { fresh: fresh.length, reminders: reminders.length, resolved: resolved.length, sent }
 }

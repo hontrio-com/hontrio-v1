@@ -48,13 +48,26 @@ const SEEN_MS = 60 * 60 * 1000
 const signedOut = () => ({}) as JWT
 
 /**
+ * Contul recitit de curând și zilele de folosire deja scrise, pe instanță. Rutele citesc sesiunea, dar nu o pot
+ * salva înapoi în cookie (doar /api/auth/session o face), deci cookie-ul rămâne cu ora ultimei reîmprospătări:
+ * fără aceste repere, fiecare cerere de după primul minut ar reciti contul din bază, iar după prima oră fiecare
+ * ar scrie din nou ultima folosire.
+ */
+type Refreshed = Omit<Profile, 'id' | 'email'> & { last_seen_at: string | null }
+const REFRESH_COLUMNS = 'name, role, onboarding_completed, ui_locale, session_version, email_verified_at, terms_accepted_at, terms_version, suspended_at, admin_role, last_seen_at'
+const refreshedProfiles = new Map<string, { at: number; profile: Refreshed | null }>()
+const activeDaysWritten = new Set<string>()
+
+/**
  * Administratorul iese din contul clientului (a ales să iasă, a trecut ora sau sesiunea clientului nu mai e
  * valabilă): ieșirea se scrie în jurnal, iar sesiunea redevine a lui, dacă e tot administrator. Altfel, nimeni.
  */
 export async function adminTokenBack(supabase: Supabase, token: JWT, endedBy: 'admin' | 'expired' | 'session'): Promise<JWT> {
   const now = Date.now()
   if (token.impersonation?.id) {
-    await supabase.from('admin_impersonations').update({ ended_at: new Date(now).toISOString(), ended_by: endedBy })
+    // Accesul nu ține mai mult de ora lui: o cerere venită a doua zi nu mută sfârșitul la ora ei
+    const endedAt = Math.min(now, Number(token.impersonation.until) || now)
+    await supabase.from('admin_impersonations').update({ ended_at: new Date(endedAt).toISOString(), ended_by: endedBy })
       .eq('id', token.impersonation.id).is('ended_at', null)
   }
   const admin = token.impersonator
@@ -72,8 +85,13 @@ export async function adminTokenBack(supabase: Supabase, token: JWT, endedBy: 'a
 async function markActiveDay(supabase: Supabase, token: JWT): Promise<void> {
   const day = todayRo()
   if (token.activeDay === day || !token.id) return
+  const key = `${token.id}:${day}`
+  if (activeDaysWritten.has(key)) { token.activeDay = day; return }
   const { error } = await supabase.from('user_active_days').upsert({ user_id: token.id, day }, { onConflict: 'user_id,day', ignoreDuplicates: true })
-  if (!error) token.activeDay = day
+  if (error) return
+  token.activeDay = day
+  if (activeDaysWritten.size > 5000) activeDaysWritten.clear()
+  activeDaysWritten.add(key)
 }
 
 /** Profilul contului; dacă lipsește (cont Supabase fără rând în users), se face unul, neconfirmat. */
@@ -229,13 +247,18 @@ export const authOptions: NextAuthOptions = {
 
       const elapsed = Date.now() - (Number(token.refreshedAt) || 0)
       if (trigger === 'update' || elapsed > REFRESH_MS) {
-        const { data, error } = await supabase.from('users')
-          .select('name, role, onboarding_completed, ui_locale, session_version, email_verified_at, terms_accepted_at, terms_version, suspended_at, admin_role')
-          .eq('id', token.id)
-          .maybeSingle()
-        // Baza nu răspunde: sesiunea rămâne cum e (o pană nu scoate pe toată lumea din cont)
-        if (error) return token
-        const profile = data as Omit<Profile, 'id' | 'email'> | null
+        const recent = trigger === 'update' ? undefined : refreshedProfiles.get(token.id)
+        let profile: Refreshed | null
+        if (recent && Date.now() - recent.at < REFRESH_MS) {
+          profile = recent.profile
+        } else {
+          const { data, error } = await supabase.from('users').select(REFRESH_COLUMNS).eq('id', token.id).maybeSingle()
+          // Baza nu răspunde: sesiunea rămâne cum e (o pană nu scoate pe toată lumea din cont)
+          if (error) return token
+          profile = data as Refreshed | null
+          if (refreshedProfiles.size > 2000) refreshedProfiles.clear()
+          refreshedProfiles.set(token.id, { at: Date.now(), profile })
+        }
         // Cont șters, versiune schimbată sau adresă neconfirmată: sesiunea nu mai e valabilă.
         // Sesiunile de dinainte de versiuni n-au `sv`: contează ca 0
         // Cont suspendat de echipă: sesiunea se închide la fel
@@ -250,10 +273,16 @@ export const authOptions: NextAuthOptions = {
         token.termsVersion = profile.terms_version ?? null
         token.locale = profile.ui_locale ?? null
         token.refreshedAt = Date.now()
-        // Ultima folosire, cel mult o dată pe oră; administratorul din contul clientului nu contează
-        if (!token.impersonator && Date.now() - (Number(token.seenAt) || 0) > SEEN_MS) {
-          await supabase.from('users').update({ last_seen_at: new Date().toISOString() }).eq('id', token.id)
+        // Ultima folosire, cel mult o dată pe oră, după ce spune baza (cookie-ul rămâne în urmă în rute);
+        // administratorul din contul clientului nu contează
+        const seenAt = Math.max(Number(token.seenAt) || 0, Date.parse(profile.last_seen_at ?? '') || 0)
+        if (!token.impersonator && Date.now() - seenAt > SEEN_MS) {
+          const seenNow = new Date().toISOString()
+          await supabase.from('users').update({ last_seen_at: seenNow }).eq('id', token.id)
+          profile.last_seen_at = seenNow
           token.seenAt = Date.now()
+        } else {
+          token.seenAt = seenAt
         }
         if (!token.impersonator) await markActiveDay(supabase, token)
       }

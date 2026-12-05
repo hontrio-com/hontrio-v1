@@ -7,6 +7,7 @@ import { translateStored } from '@/lib/i18n/stored'
 import { Button } from '@/components/app/button'
 import { Input, Select } from '@/components/app/input'
 import { Callout, Skeleton } from '@/components/app/feedback'
+import { postPatiently } from '@/components/campaigns/audit-request'
 
 // =============================================
 // Merchant Center-ul magazinului activ: contul folosit (din Edinio, legat de
@@ -31,6 +32,8 @@ export default function MerchantCard() {
   const [busy, setBusy] = useState<'sync' | 'choose' | null>(null)
   const [manual, setManual] = useState('')
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null)
+  // Secundele până când serverul primește din nou o sincronizare (numărătoarea de pe buton)
+  const [wait, setWait] = useState<number | null>(null)
 
   // Starea se schimbă doar în callback-urile răspunsului, nu în efectul care pornește încărcarea
   function load() {
@@ -60,13 +63,16 @@ export default function MerchantCard() {
     setBusy('sync')
     setNotice(null)
     try {
-      const r = await fetch('/api/merchant/sync', { method: 'POST' })
-      const res = await r.json().catch(() => ({}))
-      setNotice(r.ok
-        ? { ok: true, text: t('settings.merchant_synced', { matched: fmtInt.format(res.matched ?? 0), products: fmtInt.format(res.products ?? 0), pushed: fmtInt.format(res.pushed ?? 0) }) }
-        : { ok: false, text: res.error || t('settings.merchant_sync_failed') })
+      const { ok, body: res } = await postPatiently('/api/merchant/sync', setWait)
+      const count = (v: unknown) => fmtInt.format(Number(v) || 0)
+      setNotice(ok
+        ? { ok: true, text: t('settings.merchant_synced', { matched: count(res.matched), products: count(res.products), pushed: count(res.pushed) }) }
+        : { ok: false, text: typeof res.error === 'string' && res.error ? res.error : t('settings.merchant_sync_failed') })
       await load()
+    } catch {
+      setNotice({ ok: false, text: t('settings.merchant_sync_failed') })
     } finally {
+      setWait(null)
       setBusy(null)
     }
   }
@@ -85,13 +91,22 @@ export default function MerchantCard() {
           <p className="text-neutral-800">
             {t('settings.merchant_account', { id: state.merchant_center_id })}{' '}
             <span className="text-neutral-500">
-              {state.chosen ? t('settings.merchant_from_chosen') : state.edinio ? t('settings.merchant_from_edinio') : t('settings.merchant_from_ads')}
+              {/* De unde îl știm, după contul însuși: prima sincronizare îl salvează și pe cel venit din Edinio */}
+              {state.merchant_center_id === state.edinio ? t('settings.merchant_from_edinio')
+                : state.linked.includes(state.merchant_center_id) ? t('settings.merchant_from_ads') : t('settings.merchant_from_chosen')}
             </span>
           </p>
-          <Button size="sm" loading={busy === 'sync'} disabled={!!busy} onClick={sync}>{busy !== 'sync' && <RefreshCw />}{t('settings.merchant_sync')}</Button>
+          <Button size="sm" loading={busy === 'sync'} disabled={!!busy} onClick={sync}>
+            {busy !== 'sync' && <RefreshCw />}{wait !== null ? t('campaigns.audit_retry_in', { seconds: wait }) : t('settings.merchant_sync')}
+          </Button>
         </div>
       ) : (
         <p className="text-neutral-500">{t('settings.merchant_none')}</p>
+      )}
+
+      {/* În Edinio e conectat între timp alt cont decât cel cu care lucrează Hontrio */}
+      {state.edinio && state.merchant_center_id && state.edinio !== state.merchant_center_id && (
+        <Callout tone="warning">{t('settings.merchant_edinio_differs', { edinio: state.edinio, current: state.merchant_center_id })}</Callout>
       )}
 
       {/* Alt cont: dintre cele știute, sau scris de mână */}
@@ -104,7 +119,7 @@ export default function MerchantCard() {
         )}
         <Input value={manual} onChange={e => setManual(e.target.value.replace(/\D/g, ''))} inputMode="numeric" wrapperClassName="w-48" className="tabular-nums"
           placeholder={t('settings.merchant_manual_placeholder')} aria-label={t('settings.merchant_manual_placeholder')} />
-        <Button variant="dark" loading={busy === 'choose'} disabled={!manual || !!busy}
+        <Button variant="dark" loading={busy === 'choose'} disabled={!manual || manual === state.merchant_center_id || !!busy}
           onClick={() => { if (manual) patch({ merchant_center_id: manual }, 'choose').then(() => setManual('')) }}>
           {t('settings.merchant_use')}
         </Button>

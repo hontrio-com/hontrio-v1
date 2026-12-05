@@ -32,12 +32,14 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
 
     const [shown] = await Promise.all([
       showAttachments(supabase, [ticket.attachments, ...list.map(r => r.attachments)]),
-      supabase.from('tickets').update({ user_last_read_at: new Date().toISOString() }).eq('id', id),
+      // Citit de client, nu de administratorul intrat în contul lui: răspunsul echipei rămâne necitit pentru client
+      session.impersonator ? null : supabase.from('tickets').update({ user_last_read_at: new Date().toISOString() }).eq('id', id),
     ])
 
     return NextResponse.json({
       ticket: { ...ticket, attachments: shown[0] },
       replies: list.map((r, i) => ({ ...r, attachments: shown[i + 1] })),
+      marked_read: !session.impersonator,
     })
   } catch {
     return NextResponse.json({ error: t('api.internal_error') }, { status: 500 })

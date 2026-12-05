@@ -76,7 +76,7 @@ export async function syncEdinioStore(
   const deadline = opts.deadline ?? Date.now() + 270_000
 
   const { data: store } = await supabase.from('stores')
-    .select('id, user_id, platform, api_key, currency, products_watermark, orders_watermark, connection_status, sync_cursor, orders_full_sync_at, products_count, orders_count, external_id, store_url, store_name, country, language, timezone, platform_data')
+    .select('id, user_id, platform, api_key, currency, products_watermark, orders_watermark, connection_status, sync_cursor, orders_full_sync_at, products_count, orders_count, external_id, store_url, store_name, country, language, timezone, platform_data, sync_failures')
     .eq('id', storeId)
     .maybeSingle()
   if (!store || store.platform !== 'edinio' || !store.api_key) return { ok: false, reason: 'not_found' }
@@ -215,7 +215,19 @@ export async function syncEdinioStore(
     const message = (err as Error).message
     // Omul vede mesajul tradus; o eroare din afara Edinio (ex. a bazei) rămâne în jurnal
     const lastError = err instanceof EdinioError ? err.stored : storedMessage('sync.failed_internal')
-    await supabase.from('stores').update({ sync_status: 'error', last_error: lastError }).eq('id', storeId)
+    // Edinio nu răspunde a treia oară la rând: legătura e „cu eroare”, ca la celelalte platforme (anunțul din
+    // Prezentare generală și Produse, lansarea oprită pe date vechi). O singură eroare trecătoare nu ridică nimic;
+    // prima sincronizare reușită o pune la loc
+    const unreachable = err instanceof EdinioError && (Number((store as { sync_failures?: unknown }).sync_failures) || 0) >= 2
+    await supabase.from('stores').update({ sync_status: 'error', last_error: lastError, ...(unreachable ? { connection_status: 'error' } : {}) }).eq('id', storeId)
+    // Ce s-a scris înainte de eroare se vede și în totaluri: altfel rămâneau cele vechi până la următoarea schimbare
+    if (t.changes) {
+      try {
+        await totals()
+      } catch (countError) {
+        logError('edinio/sync', 'Totalurile magazinului nu s-au putut socoti', { storeId, error: (countError as Error).message })
+      }
+    }
     logError('edinio/sync', 'Sincronizare Edinio eșuată', { storeId, mode, error: message })
     return { ok: false, reason: 'failed', message }
   }

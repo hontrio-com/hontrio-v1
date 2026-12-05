@@ -59,6 +59,9 @@ export async function PATCH(request: Request) {
     if (!session?.user?.id) return NextResponse.json({ error: t('api.unauthorized') }, { status: 401 })
     const userId = session.user.id
 
+    // Administratorul din contul clientului nu marchează nimic ca citit în locul lui
+    if (session.impersonator) return NextResponse.json({ success: true, skipped: true })
+
     const body = await request.json().catch(() => null) as { notification_ids?: unknown; mark_all?: unknown } | null
     const supabase = createAdminClient()
     const now = new Date().toISOString()

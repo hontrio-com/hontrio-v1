@@ -4,7 +4,7 @@ import { authOptions } from '@/lib/auth/auth.config'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { logApiError } from '@/lib/logger'
 import { getActiveStore } from '@/lib/stores/active'
-import { applyAndLog, loadApplyEnv, reconcileProducts, type ApplyEnv } from '@/lib/ads/autopilot'
+import { applyAndLog, loadApplyEnv, reconcileAfterChange, type ApplyEnv } from '@/lib/ads/autopilot'
 import { GROUP_COLUMNS } from '@/lib/campaigns/context'
 import { parseGroup, todayIn } from '@/lib/campaigns/groups'
 import { parseGroupFields } from '@/lib/campaigns/group-input'
@@ -70,7 +70,8 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     }
     await supabase.from('ad_product_groups').update({ status: 'ended', updated_at: now }).eq('id', group.id)
     const fresh = await loadApplyEnv(supabase, store.id)
-    if (!('error' in fresh)) await reconcileProducts(fresh)
+    // Grupa e încheiată: o eroare la arborii de produse nu se întoarce ca eșec (pilotul îi reface la următoarea trecere)
+    if (!('error' in fresh)) await reconcileAfterChange(fresh, ROUTE)
     return NextResponse.json({ status: 'ended' })
   }
 
@@ -124,7 +125,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
       }
     }
     // Produsele grupei (și ce lasă afară campania principală), pe regulile noi
-    if (fields.rules !== undefined) await reconcileProducts(env)
+    if (fields.rules !== undefined) await reconcileAfterChange(env, ROUTE)
   }
   return NextResponse.json({ group: parseGroup(saved as Record<string, unknown>), warnings })
 }

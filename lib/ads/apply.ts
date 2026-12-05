@@ -1,7 +1,7 @@
 import { createAdminClient } from '@/lib/supabase/admin'
 import { storedMessage } from '@/lib/i18n/stored'
 import { logError } from '@/lib/logger'
-import { billableUnitMicros, GoogleAdsApiError, mutate, type MutateOperation } from '@/lib/google/ads'
+import { billableUnitMicros, formatCustomerId, GoogleAdsApiError, mutate, type MutateOperation } from '@/lib/google/ads'
 import {
   addNegativesOps, budgetOp, campaignStatusOp, endDateOp, endOfDay, listingBidMicros, normalizeItemId, pmaxListingOps, removeNodesOps, shoppingListingOps,
   FINAL_URL_SUFFIX, MAX_LISTING_ITEMS, type NegativeKeyword,
@@ -108,6 +108,8 @@ export async function applyAction(ctx: ApplyContext, kind: ActionKind, campaignI
   const now = new Date().toISOString()
   const needCampaign = () => {
     if (!c || !c.google_campaign_id) throw new ApplyError(storedMessage('sync.apply_campaign_missing'))
+    // Lansată în alt cont Google Ads decât cel folosit acum de magazin: cererea ar merge în contul greșit
+    if (c.customer_id && c.customer_id !== acc.customer_id) throw new ApplyError(storedMessage('sync.apply_other_account', { account: formatCustomerId(c.customer_id) }))
     return c as CampaignRow & { google_campaign_id: string }
   }
 

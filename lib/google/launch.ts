@@ -5,7 +5,7 @@ import {
   billableUnitMicros, GoogleAdsApiError, idFromResourceName, mutate, search,
   type GoogleAdsErrorDetail, type MutateOperationResponse,
 } from '@/lib/google/ads'
-import { getAccessTokenForUser, GoogleAuthError } from '@/lib/google/oauth'
+import { getAccessTokenForUser, googleAuthMessage, GoogleAuthError } from '@/lib/google/oauth'
 import {
   buildLaunchOperations, campaignStatusOp, endOfDay, euDeclarationOps, normalizeItemId, startOfDay, EXCLUDE_LABEL, FINAL_URL_SUFFIX, MAX_LISTING_ITEMS,
   type LaunchIds, type LaunchSpec, type ListingSpec,
@@ -83,30 +83,87 @@ function idsOf(responses: MutateOperationResponse[]): LaunchIds {
   }
 }
 
-/** Verifică, apoi creează. O eroare Google devine LaunchError cu detaliile lui. */
-export async function createCampaign(token: string, account: Account, spec: LaunchSpec): Promise<LaunchIds> {
-  const ops = buildLaunchOperations(spec)
-  try {
-    await mutate(token, account.customer_id, ops, { loginCustomerId: account.login_customer_id, validateOnly: true })
-    const responses = await mutate(token, account.customer_id, ops, { loginCustomerId: account.login_customer_id })
-    const ids = idsOf(responses)
-    if (!ids.campaign) throw new LaunchError('google_error', storedMessage('sync.launch_no_campaign'))
-    return ids
-  } catch (err) {
-    if (err instanceof GoogleAdsApiError) {
-      throw new LaunchError('google_error', storedMessage('sync.launch_google_error', { code: err.errorCode || String(err.httpStatus), detail: err.message.slice(0, 300) }), err.details)
-    }
-    throw err
-  }
+/** Crearea propriu-zisă așteaptă mai mult decât o cerere obișnuită: un răspuns întârziat ar lăsa lansarea fără rezultat. */
+const CREATE_TIMEOUT_MS = 60_000
+
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
+
+/** Google a răspuns cu o eroare a lui, după care nu se știe dacă cererea a fost aplicată (server, timp depășit). */
+function outcomeUnknown(err: GoogleAdsApiError): boolean {
+  return err.httpStatus >= 500 || /DEADLINE_EXCEEDED|TRANSIENT_ERROR|^internalError\.|^databaseError\./.test(err.errorCode ?? '')
 }
 
-const today = () => new Date().toISOString().slice(0, 10)
+/**
+ * Campania cu numele acesta, dacă există în cont (numele e unic: are data și ora lansării). Pentru când Google
+ * nu a răspuns la creare, deși cererea poate să fi fost aplicată. Crearea e atomică, deci campania găsită are
+ * tot ce i-am cerut. `null` = nu există; `undefined` = nici căutarea nu a reușit.
+ */
+async function findCreated(token: string, account: Account, spec: LaunchSpec): Promise<LaunchIds | null | undefined> {
+  const name = spec.name.replace(/\\/g, '\\\\').replace(/'/g, "\\'")
+  let failed = false
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt) await sleep(4000)
+    try {
+      // i18n-ignore: interogare tehnică (GAQL / Merchant Reports)
+      const rows = await search<{ campaign?: { id?: string; campaignBudget?: string } }>(token, account.customer_id, `
+        SELECT campaign.id, campaign.campaign_budget
+        FROM campaign
+        WHERE campaign.name = '${name}' AND campaign.status != 'REMOVED'`, account.login_customer_id)
+      failed = false
+      const id = rows[0]?.campaign?.id ? String(rows[0].campaign.id) : null
+      if (!id) continue
+      // i18n-ignore: interogare tehnică (GAQL / Merchant Reports)
+      const groupQuery = spec.kind === 'shopping' ? `SELECT ad_group.id FROM ad_group WHERE campaign.id = ${id}` : `SELECT asset_group.id FROM asset_group WHERE campaign.id = ${id}`
+      const groups = await search<{ adGroup?: { id?: string }; assetGroup?: { id?: string } }>(token, account.customer_id, groupQuery, account.login_customer_id)
+      const group = groups[0]?.adGroup?.id ?? groups[0]?.assetGroup?.id
+      return { budget: idFromResourceName(rows[0].campaign?.campaignBudget), campaign: id, group: group ? String(group) : null }
+    } catch {
+      failed = true
+    }
+  }
+  return failed ? undefined : null
+}
 
-/** Numele din Google Ads: unic în cont (data), ușor de recunoscut. */
+/**
+ * Verifică, apoi creează. O eroare Google devine LaunchError cu detaliile lui. Când Google nu răspunde la
+ * creare (timp depășit, conexiune căzută, eroare de server), campania e căutată după nume: dacă a fost creată
+ * totuși, lansarea merge mai departe cu ea; altfel omul află că trebuie să verifice în Google Ads.
+ */
+export async function createCampaign(token: string, account: Account, spec: LaunchSpec): Promise<LaunchIds> {
+  const ops = buildLaunchOperations(spec)
+  const refused = (err: GoogleAdsApiError) =>
+    new LaunchError('google_error', storedMessage('sync.launch_google_error', { code: err.errorCode || String(err.httpStatus), detail: err.message.slice(0, 300) }), err.details)
+  try {
+    await mutate(token, account.customer_id, ops, { loginCustomerId: account.login_customer_id, validateOnly: true })
+  } catch (err) {
+    throw err instanceof GoogleAdsApiError ? refused(err) : err
+  }
+
+  let unanswered: GoogleAdsApiError | null = null
+  try {
+    const ids = idsOf(await mutate(token, account.customer_id, ops, { loginCustomerId: account.login_customer_id, timeoutMs: CREATE_TIMEOUT_MS }))
+    if (ids.campaign) return ids
+  } catch (err) {
+    if (err instanceof GoogleAdsApiError) {
+      if (!outcomeUnknown(err)) throw refused(err)
+      unanswered = err
+    }
+  }
+  const found = await findCreated(token, account, spec)
+  if (found?.campaign) return found
+  // Eroarea lui Google rămâne răspunsul când campania sigur nu există
+  if (unanswered && found === null) throw refused(unanswered)
+  throw new LaunchError('unknown_outcome', storedMessage('sync.launch_unknown_outcome', { name: spec.name }))
+}
+
+/** Data și ora (UTC) la minut: două lansări ale aceleiași campanii în aceeași zi nu primesc același nume. */
+const stamp = () => new Date().toISOString().slice(0, 16).replace('T', ' ')
+
+/** Numele din Google Ads: unic în cont (data și ora), ușor de recunoscut. */
 export function campaignName(kind: 'shopping' | 'performance_max', storeName: string | null, segment?: string) {
   const what = kind === 'shopping' ? 'Shopping' : 'PMax'
   const seg = segment && segment !== 'all' ? ` · ${segment}` : ''
-  return `Hontrio · ${what}${seg} · ${(storeName || 'store').slice(0, 60)} · ${today()}` // i18n-ignore: numele campaniei în contul Google Ads
+  return `Hontrio · ${what}${seg} · ${(storeName || 'store').slice(0, 60)} · ${stamp()}` // i18n-ignore: numele campaniei în contul Google Ads
 }
 
 export type LaunchOptions = {
@@ -177,7 +234,7 @@ async function tokenFor(userId: string): Promise<string | LaunchResult> {
   try {
     return await getAccessTokenForUser(userId)
   } catch (err) {
-    if (err instanceof GoogleAuthError) return failWith('google_auth', storedMessage('sync.google_access_revoked'))
+    if (err instanceof GoogleAuthError) return failWith('google_auth', googleAuthMessage(err))
     throw err
   }
 }
@@ -188,15 +245,75 @@ function launchFailure(err: unknown): LaunchResult {
   if (err instanceof GoogleAdsApiError) {
     return failWith('google_error', storedMessage('sync.launch_google_error', { code: err.errorCode || String(err.httpStatus), detail: err.message.slice(0, 300) }), err.details)
   }
-  if (err instanceof GoogleAuthError) return failWith('google_auth', storedMessage('sync.google_access_revoked'))
+  if (err instanceof GoogleAuthError) return failWith('google_auth', googleAuthMessage(err))
   throw err
 }
 
-/** Campania creată în Google, dar nesalvată: n-o pierdem din vedere, o scriem în jurnal cu ID-ul ei. */
+/** Lansarea nereușită, ca rezultat. Când nu se știe dacă Google a creat campania, rămâne și în jurnal, cu numele ei. */
+async function failedLaunch(s: Session, err: unknown): Promise<LaunchResult> {
+  const result = launchFailure(err)
+  if (!result.ok && result.reason === 'unknown_outcome') {
+    try {
+      await logAction(s.supabase, { user_id: s.userId, store_id: s.storeId, kind: 'launch', status: 'failed', source: 'user', error: result.error })
+    } catch {}
+  }
+  return result
+}
+
+/**
+ * Campania creată în Google, dar nesalvată. Fără rând în platformă pilotul nu o vede și ar cheltui
+ * nesupravegheată, așa că o oprim în Google (o singură scriere, doar pe campania creată adineauri) și o
+ * scriem în jurnal cu ID-ul ei.
+ */
 async function lostCampaign(s: Session, campaign: string | null, error: string | undefined): Promise<LaunchResult> {
-  logError('launch', 'Campania creată nu s-a salvat', { storeId: s.storeId, campaign, error })
-  await logAction(s.supabase, { user_id: s.userId, store_id: s.storeId, kind: 'launch', params: { google_campaign_id: campaign }, status: 'failed', source: 'user', error: error ?? 'insert' })
-  return failWith('save_failed', storedMessage('sync.launch_save_failed', { campaign: campaign ?? '' }))
+  let paused = false
+  if (campaign) {
+    try {
+      await mutate(s.token, s.acc.customer_id, [campaignStatusOp(s.acc.customer_id, campaign, 'PAUSED')], { loginCustomerId: s.acc.login_customer_id })
+      paused = true
+    } catch {
+      // Rămâne pornită: o spun mesajul către om și jurnalul
+    }
+  }
+  logError('launch', 'Campania creată nu s-a salvat', { storeId: s.storeId, userId: s.userId, campaign, paused, error })
+  try {
+    await logAction(s.supabase, { user_id: s.userId, store_id: s.storeId, kind: 'launch', params: { google_campaign_id: campaign, paused }, status: 'failed', source: 'user', error: error ?? 'insert' })
+  } catch {}
+  return failWith('save_failed', storedMessage(paused ? 'sync.launch_save_failed_paused' : 'sync.launch_save_failed_running', { campaign: campaign ?? '' }))
+}
+
+/**
+ * Scrie în platformă campania creată în Google. O scriere nereușită se mai încearcă o dată (prima poate să fi
+ * reușit fără ca răspunsul să mai ajungă); dacă nici atunci nu merge, campania e oprită (lostCampaign).
+ */
+async function saveCampaign(s: Session, campaign: string | null, values: Record<string, unknown>): Promise<{ id: string } | LaunchResult> {
+  let message: string | undefined
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      if (attempt && campaign) {
+        const { data: existing } = await s.supabase.from('ad_campaigns').select('id').eq('store_id', s.storeId).eq('google_campaign_id', campaign).maybeSingle()
+        if (existing) return { id: String(existing.id) }
+      }
+      const { data, error } = await s.supabase.from('ad_campaigns').insert(values).select('id').single()
+      if (data && !error) return { id: String(data.id) }
+      message = error?.message
+    } catch (err) {
+      message = err instanceof Error ? err.message : String(err)
+    }
+  }
+  return lostCampaign(s, campaign, message)
+}
+
+/**
+ * Pașii de după ce campania e creată și salvată (jurnalul, anunțul, campaniile omului puse pe pauză). Dacă unul
+ * cade, lansarea rămâne reușită: campania rulează și e supravegheată. Urma rămâne în erori.
+ */
+async function afterSave(s: Session, adCampaignId: string, steps: () => Promise<void>) {
+  try {
+    await steps()
+  } catch (err) {
+    logError('launch', 'Un pas de după lansare nu s-a încheiat', { storeId: s.storeId, userId: s.userId, adCampaignId, error: err instanceof Error ? err.message : String(err) })
+  }
 }
 
 /**
@@ -280,7 +397,7 @@ export async function launchFromPlan(supabase: Supabase, userId: string, store: 
     const ids = await createCampaign(token, acc, spec)
 
     const now = new Date().toISOString()
-    const { data: row, error } = await supabase.from('ad_campaigns').insert({
+    const row = await saveCampaign(s, ids.campaign, {
       user_id: userId,
       store_id: store.id,
       type: kind,
@@ -302,25 +419,27 @@ export async function launchFromPlan(supabase: Supabase, userId: string, store: 
       excluded_item_ids: listing.kind === 'exclude_items' ? listing.item_ids : [],
       loss_check_from: now,
       budget_changed_at: now,
-    }).select('id').single()
-    if (error || !row) return lostCampaign(s, ids.campaign, error?.message)
-
-    // 4. Campaniile omului care vând aceleași produse: pe pauză, dacă a ales asta
-    if (opts.overlap === 'pause') await pauseOverlap(s, a.overlap, row.id, warnings)
-
-    await logAction(supabase, {
-      user_id: userId, store_id: store.id, ad_campaign_id: row.id, kind: 'launch', status: 'applied', source: 'user',
-      params: {
-        type: kind, stage, chosen: plan.settings.campaign_type, daily_budget: daily,
-        cpc_ceiling: spec.kind === 'shopping' ? spec.cpcCeiling : null, excluded: plan.exclusions.item_ids.length, google_campaign_id: ids.campaign,
-      },
     })
-    await notify(supabase, userId, 'success', storedMessage('notifications.campaign_launched_title'),
-      storedMessage(kind === 'shopping' ? 'notifications.campaign_launched_starter' : 'notifications.campaign_launched_growth', { name }))
+    if ('ok' in row) return row
+
+    await afterSave(s, row.id, async () => {
+      // 4. Campaniile omului care vând aceleași produse: pe pauză, dacă a ales asta
+      if (opts.overlap === 'pause') await pauseOverlap(s, a.overlap, row.id, warnings)
+
+      await logAction(supabase, {
+        user_id: userId, store_id: store.id, ad_campaign_id: row.id, kind: 'launch', status: 'applied', source: 'user',
+        params: {
+          type: kind, stage, chosen: plan.settings.campaign_type, daily_budget: daily,
+          cpc_ceiling: spec.kind === 'shopping' ? spec.cpcCeiling : null, excluded: plan.exclusions.item_ids.length, google_campaign_id: ids.campaign,
+        },
+      })
+      await notify(supabase, userId, 'success', storedMessage('notifications.campaign_launched_title'),
+        storedMessage(kind === 'shopping' ? 'notifications.campaign_launched_starter' : 'notifications.campaign_launched_growth', { name }))
+    })
 
     return { ok: true, ad_campaign_id: row.id, google_campaign_id: ids.campaign!, warnings }
   } catch (err) {
-    return launchFailure(err)
+    return failedLaunch(s, err)
   }
 }
 
@@ -335,6 +454,12 @@ export async function launchGroup(supabase: Supabase, userId: string, store: Pla
   if (!gp) return failWith('group_missing', storedMessage('sync.group_missing'))
   const group = gp.group
   if (group.status === 'live') return failWith('already_active', storedMessage('sync.launch_group_live'))
+  // Starea grupei poate să fi rămas în urmă (scrierea ei a căzut după o lansare): campania ei care rulează spune adevărul
+  const { data: running } = await supabase.from('ad_campaigns').select('id').eq('store_id', store.id).eq('product_group_id', group.id).in('status', ['active', 'paused']).limit(1)
+  if (running?.length) {
+    await supabase.from('ad_product_groups').update({ status: 'live', updated_at: new Date().toISOString() }).eq('id', group.id).eq('status', 'draft')
+    return failWith('already_active', storedMessage('sync.launch_group_live'))
+  }
 
   const noValue = !!audit?.result?.checks.some(c => c.id === 'purchase_no_value')
   if (accountBlockers(plan, noValue).length) return failWith('blocked', storedMessage('sync.launch_blocked'))
@@ -398,7 +523,7 @@ export async function launchGroup(supabase: Supabase, userId: string, store: Pla
 
     const now = new Date().toISOString()
     const start = later ? `${later}T00:00:00.000Z` : now
-    const { data: row, error } = await supabase.from('ad_campaigns').insert({
+    const row = await saveCampaign(s, ids.campaign, {
       user_id: userId,
       store_id: store.id,
       product_group_id: group.id,
@@ -422,26 +547,34 @@ export async function launchGroup(supabase: Supabase, userId: string, store: Pla
       excluded_item_ids: [],
       loss_check_from: start,
       budget_changed_at: start,
-    }).select('id').single()
-    if (error || !row) return lostCampaign(s, ids.campaign, error?.message)
-
-    await supabase.from('ad_product_groups').update({ status: 'live', launched_at: now, updated_at: now }).eq('id', group.id)
-    if (opts.overlap === 'pause') await pauseOverlap(s, a.overlap, row.id, warnings)
-
-    await logAction(supabase, {
-      user_id: userId, store_id: store.id, ad_campaign_id: row.id, kind: 'launch', status: 'applied', source: 'user',
-      params: {
-        type: kind, stage: gp.stage, daily_budget: daily,
-        cpc_ceiling: spec.kind === 'shopping' ? spec.cpcCeiling : null, included: items.length, google_campaign_id: ids.campaign,
-        group_id: group.id, group: group.name, starts_on: later, ends_on: group.ends_on,
-      },
     })
-    await notify(supabase, userId, 'success', storedMessage('notifications.campaign_launched_title'),
-      storedMessage('notifications.campaign_launched_group', { name: group.name, count: items.length }))
+    if ('ok' in row) return row
+
+    await afterSave(s, row.id, async () => {
+      // Grupa e lansată. Dacă scrierea nu reușește nici a doua oară, planul o socotește oricum lansată cât îi
+      // rulează campania (lib/campaigns/context.ts), iar lansarea următoare o pune la zi.
+      const live = { status: 'live', launched_at: now, updated_at: now }
+      let { error: groupError } = await supabase.from('ad_product_groups').update(live).eq('id', group.id)
+      if (groupError) ({ error: groupError } = await supabase.from('ad_product_groups').update(live).eq('id', group.id))
+      if (groupError) logError('launch', 'Grupa lansată nu a putut fi marcată', { storeId: store.id, userId, groupId: group.id, error: groupError.message })
+
+      if (opts.overlap === 'pause') await pauseOverlap(s, a.overlap, row.id, warnings)
+
+      await logAction(supabase, {
+        user_id: userId, store_id: store.id, ad_campaign_id: row.id, kind: 'launch', status: 'applied', source: 'user',
+        params: {
+          type: kind, stage: gp.stage, daily_budget: daily,
+          cpc_ceiling: spec.kind === 'shopping' ? spec.cpcCeiling : null, included: items.length, google_campaign_id: ids.campaign,
+          group_id: group.id, group: group.name, starts_on: later, ends_on: group.ends_on,
+        },
+      })
+      await notify(supabase, userId, 'success', storedMessage('notifications.campaign_launched_title'),
+        storedMessage('notifications.campaign_launched_group', { name: group.name, count: items.length }))
+    })
 
     return { ok: true, ad_campaign_id: row.id, google_campaign_id: ids.campaign!, warnings }
   } catch (err) {
-    return launchFailure(err)
+    return failedLaunch(s, err)
   }
 }
 

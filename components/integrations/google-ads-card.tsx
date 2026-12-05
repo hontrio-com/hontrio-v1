@@ -23,7 +23,7 @@ type AdsAccount = {
 /** Magazinele omului, fiecare cu contul Google Ads pe care îi rulează campaniile */
 type StoreRef = { id: string; platform: string; store_name: string | null; store_url: string; currency: string | null; google_ads_customer_id: string | null }
 
-const KNOWN_ERRORS = ['access_denied', 'missing_scope', 'no_refresh_token', 'state', 'rate_limited', 'not_configured']
+const KNOWN_ERRORS = ['access_denied', 'missing_scope', 'missing_merchant_scope', 'no_refresh_token', 'state', 'rate_limited', 'not_configured']
 
 export function formatCustomerId(id: string) {
   return id.replace(/^(\d{3})(\d{3})(\d{4})$/, '$1-$2-$3')
@@ -123,6 +123,9 @@ export default function GoogleAdsCard() {
 
   async function handleSelect(customerId: string | null) {
     if (!store) return
+    // Contul se schimbă sau se scoate: omul confirmă (campaniile Hontrio oprite din contul de acum se încheie)
+    const current = store.google_ads_customer_id
+    if (current && customerId !== current && !confirm(t(customerId ? 'google_ads.switch_confirm' : 'google_ads.clear_confirm'))) return
     setSelecting(customerId ?? 'none')
     try {
       const r = await fetch('/api/integrations/google/accounts', {

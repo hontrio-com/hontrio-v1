@@ -83,6 +83,7 @@
   "merchant_from_chosen": "(ales de tine)",
   "merchant_from_edinio": "(din Edinio)",
   "merchant_from_ads": "(legat de contul Google Ads)",
+  "merchant_edinio_differs": "În Edinio este conectat acum contul Merchant Center {{edinio}}. Hontrio lucrează cu {{current}} până alegi altul din listă.",
   "merchant_none": "Nu știm încă contul Merchant Center al magazinului. Verifică contul Google Ads din Campanii sau scrie ID-ul Merchant Center.",
   "merchant_manual_placeholder": "ID Merchant Center",
   "merchant_use": "Folosește",

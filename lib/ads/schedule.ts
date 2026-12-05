@@ -72,11 +72,12 @@ export function isExpired(createdAt: string, nowMs: number = Date.now()): boolea
 export const CLAIM_TTL_MS = 10 * 60_000
 
 /**
- * O eroare Google care trece singură: limită de cereri, cotă, serverul lor. Pentru ele reîncercăm la ora
- * următoare; celelalte (o interogare greșită, un drept lipsă) rămân până le rezolvă cineva.
+ * O eroare Google care trece singură: limită de cereri, cotă, serverul lor, un token refuzat (401: cererea
+ * următoare ia altul, iar dacă accesul a fost retras o spune atunci cererea de token). Pentru ele reîncercăm
+ * la ora următoare; celelalte (o interogare greșită, un drept lipsă) rămân până le rezolvă cineva.
  */
 export function isTransientGoogleError(err: GoogleAdsApiError): boolean {
-  if (err.httpStatus === 429 || err.httpStatus >= 500) return true
+  if (err.httpStatus === 401 || err.httpStatus === 429 || err.httpStatus >= 500) return true
   const code = err.errorCode ?? ''
   return /^(quotaError|internalError|databaseError)\./.test(code) || /RESOURCE_EXHAUSTED|RESOURCE_TEMPORARILY_EXHAUSTED|TRANSIENT_ERROR|DEADLINE_EXCEEDED/.test(code)
 }

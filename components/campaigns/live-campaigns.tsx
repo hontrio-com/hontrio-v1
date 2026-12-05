@@ -82,7 +82,8 @@ export function LiveCampaignItem({ campaign: c, totals, f, onChanged, onError }:
   function stateNote(): string | null {
     if (c.status === 'ended') {
       const date = c.ended_at ? f.date.format(new Date(c.ended_at)) : '—'
-      return t(c.paused_reason === 'graduated' ? 'campaigns.ended_graduated' : c.paused_reason === 'scheduled' ? 'campaigns.ended_scheduled' : 'campaigns.ended_on', { date })
+      return t(c.paused_reason === 'graduated' ? 'campaigns.ended_graduated' : c.paused_reason === 'scheduled' ? 'campaigns.ended_scheduled'
+        : c.paused_reason === 'account_changed' ? 'campaigns.ended_account_changed' : 'campaigns.ended_on', { date })
     }
     if (c.status !== 'paused') return null
     if (c.paused_reason === 'loss_limit') return t('campaigns.paused_loss_limit')

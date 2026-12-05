@@ -1,3 +1,5 @@
+import { forgetAccessToken } from './token-cache'
+
 // =============================================
 // Google Ads API (REST) — client minimal
 // https://developers.google.com/google-ads/api/rest/overview
@@ -39,7 +41,7 @@ export function formatCustomerId(id: string): string {
 async function request<T>(
   path: string,
   accessToken: string,
-  init: { method?: string; body?: unknown; loginCustomerId?: string | null } = {},
+  init: { method?: string; body?: unknown; loginCustomerId?: string | null; timeoutMs?: number } = {},
 ): Promise<T> {
   // Fără header `developer-token`: tokenurile au fost retrase pe 9 sept. 2026.
   // Nivelul de acces vine din proiectul Google Cloud al clientului OAuth.
@@ -53,10 +55,11 @@ async function request<T>(
     method: init.method || 'GET',
     headers,
     body: init.body ? JSON.stringify(init.body) : undefined,
-    signal: AbortSignal.timeout(30000),
+    signal: AbortSignal.timeout(init.timeoutMs ?? 30000),
   })
   await countUsage(path, init.body, !res.ok)
   const data = await res.json().catch(() => ({}))
+  if (res.status === 401) forgetAccessToken(accessToken)
   if (!res.ok) throw parseError(res.status, data)
   return data as T
 }
@@ -127,7 +130,7 @@ export async function mutate(
   accessToken: string,
   customerId: string,
   operations: MutateOperation[],
-  opts: { loginCustomerId?: string | null; validateOnly?: boolean } = {},
+  opts: { loginCustomerId?: string | null; validateOnly?: boolean; timeoutMs?: number } = {},
 ): Promise<MutateOperationResponse[]> {
   const data = await request<{ mutateOperationResponses?: MutateOperationResponse[] }>(
     `customers/${customerId}/googleAds:mutate`,
@@ -136,6 +139,7 @@ export async function mutate(
       method: 'POST',
       body: { mutateOperations: operations, partialFailure: false, validateOnly: !!opts.validateOnly },
       loginCustomerId: opts.loginCustomerId,
+      timeoutMs: opts.timeoutMs,
     },
   )
   return data.mutateOperationResponses || []

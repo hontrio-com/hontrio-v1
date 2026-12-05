@@ -11,6 +11,7 @@ import { Button } from '@/components/app/button'
 import { Callout } from '@/components/app/feedback'
 import { InfoTip } from '@/components/app/info-tip'
 import { AccountChoices, choicesDone as choicesMade, type Overlap } from '@/components/campaigns/account-choices'
+import { requestAudit } from '@/components/campaigns/audit-request'
 import type { AuditData } from '@/components/campaigns/types'
 import type { Formats } from '@/components/app/formats'
 import type { Plan } from '@/lib/campaigns/plan'
@@ -42,6 +43,8 @@ export function LaunchCard({ plan, audit, f, busy = false, onChanged, onLaunched
 }) {
   const { t } = useT()
   const [auditing, setAuditing] = useState(false)
+  // Secundele până când serverul primește din nou o verificare (numărătoarea de pe buton)
+  const [wait, setWait] = useState<number | null>(null)
   const [launching, setLaunching] = useState(false)
   const [overlap, setOverlap] = useState<Overlap>(null)
   const [declareEu, setDeclareEu] = useState(false)
@@ -61,13 +64,13 @@ export function LaunchCard({ plan, audit, f, busy = false, onChanged, onLaunched
     setAuditing(true)
     setError(null)
     try {
-      const r = await fetch('/api/campaigns/audit', { method: 'POST' })
-      const body = await r.json().catch(() => ({}))
-      if (!r.ok) setError({ text: body.error || t('campaigns.audit_failed') })
+      const answer = await requestAudit(setWait)
+      if (!answer.ok) setError({ text: answer.refusal || t('campaigns.audit_failed') })
       await onChanged()
     } catch {
       setError({ text: t('campaigns.audit_failed') })
     } finally {
+      setWait(null)
       setAuditing(false)
     }
   }
@@ -176,7 +179,7 @@ export function LaunchCard({ plan, audit, f, busy = false, onChanged, onLaunched
               {audit && <span className="text-[12px] text-neutral-400">{t('campaigns.audit_checked', { when: f.dateTime.format(new Date(audit.checked_at)) })}</span>}
             </div>
             <Button size="sm" loading={auditing} onClick={runAudit}>
-              {!auditing && <RefreshCw />}{t(audit ? 'campaigns.audit_again' : 'campaigns.audit_run')}
+              {!auditing && <RefreshCw />}{wait !== null ? t('campaigns.audit_retry_in', { seconds: wait }) : t(audit ? 'campaigns.audit_again' : 'campaigns.audit_run')}
             </Button>
           </div>
 

@@ -4,6 +4,7 @@ import { logError } from '@/lib/logger'
 import { bearerMatches } from '@/lib/security/compare'
 import { COMMERCE_PLATFORMS, syncCommerceStore, type SyncMode } from '@/lib/commerce/sync'
 import { beat, logRun } from '@/lib/admin/job-runs'
+import { cronHealth } from '@/lib/admin/cron-health'
 
 // =============================================
 // Cron (la 15 minute): sincronizează magazinele de pe toate platformele (Edinio,
@@ -82,6 +83,8 @@ export async function GET(request: Request) {
   }
   await Promise.all(Array.from({ length: Math.min(CONCURRENCY, queue.length) }, worker))
 
-  await beat('commerce-sync', startedAt, true, `${(stores ?? []).length} magazine`) // i18n-ignore (rezumat tehnic)
+  // Bătaia cronului spune dacă sincronizările au mers: un cron în care toate au picat nu e „în regulă”
+  const health = cronHealth(Object.values(results), n => n === 'error' || n === 'failed', n => n === 'skipped_time' || n === 'locked')
+  await beat('commerce-sync', startedAt, health.ok, health.summary)
   return NextResponse.json({ stores: (stores ?? []).length, results })
 }

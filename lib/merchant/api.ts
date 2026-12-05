@@ -1,3 +1,5 @@
+import { forgetAccessToken } from '@/lib/google/token-cache'
+
 // =============================================
 // Merchant API v1 (REST) — clientul Hontrio pentru Merchant Center-ul omului.
 // Content API for Shopping s-a oprit pe 18.08.2026; Merchant API folosește
@@ -24,6 +26,7 @@ async function request<T>(path: string, accessToken: string, init: { method?: st
   })
   if (res.status === 204) return {} as T
   const data = await res.json().catch(() => ({}))
+  if (res.status === 401) forgetAccessToken(accessToken)
   if (!res.ok) {
     const err = (data as { error?: { message?: string; status?: string; details?: { reason?: string }[] } }).error
     throw new MerchantApiError(
@@ -92,6 +95,14 @@ export async function listProducts(
     pageToken = data.nextPageToken
   } while (pageToken)
   return { products: all, complete: true }
+}
+
+/**
+ * Contul Google conectat poate citi acest cont Merchant Center? O singură cerere mică (un produs), pe aceeași
+ * cale ca sincronizarea. Refuzul lui Google (401, 403, 404) vine ca MerchantApiError.
+ */
+export async function probeAccount(accessToken: string, accountId: string): Promise<void> {
+  await request<{ products?: McProduct[] }>(`products/v1/accounts/${accountId}/products`, accessToken, { query: { pageSize: '1' } })
 }
 
 // ─── Sursele de date ─────────────────────────────────────────────────────────

@@ -14,6 +14,7 @@ import { Surface } from '@/components/app/surface'
 import { SlideCommit } from '@/components/app/fx/controls'
 import { LaunchSteps } from '@/components/app/fx/feedback'
 import { AccountChoices, choicesDone as choicesMade, type Overlap } from '@/components/campaigns/account-choices'
+import { requestAudit } from '@/components/campaigns/audit-request'
 import type { AuditData } from '@/components/campaigns/types'
 import type { Formats } from '@/components/app/formats'
 import { DAYS_PER_MONTH, niceBudget, type Plan } from '@/lib/campaigns/plan'
@@ -62,6 +63,8 @@ export function LaunchWizard({ plan, audit, store, f, picked: pickedProp, onPick
   const pick = onPick ?? setOwnPick
   const [busy, setBusy] = useState<Busy>(null)
   const [note, setNote] = useState<Note | null>(null)
+  // Secundele până când serverul primește din nou o verificare (numărătoarea de pe buton)
+  const [wait, setWait] = useState<number | null>(null)
   const [overlap, setOverlap] = useState<Overlap>(null)
   const [declareEu, setDeclareEu] = useState(false)
   // Bugetul tras pe glisor, încă nesalvat: cheltuiala pe lună din dreapta îl urmează
@@ -78,10 +81,15 @@ export function LaunchWizard({ plan, audit, store, f, picked: pickedProp, onPick
     setNote(null)
     try {
       if (withAudit) {
-        const r = await fetch('/api/campaigns/audit', { method: 'POST' })
-        if (!r.ok) {
-          const body = await r.json().catch(() => ({}))
-          setNote({ tone: 'warning', text: body.error || t('campaigns.audit_failed') })
+        const answer = await requestAudit(setWait)
+        if (!answer.ok) {
+          setNote({ tone: 'warning', text: answer.refusal || t('campaigns.audit_failed') })
+          return
+        }
+        if (answer.failure) {
+          // Contul nu a putut fi citit: pasul rămâne deschis, cu motivul (nu trece drept rezolvat)
+          await onChanged()
+          setNote({ tone: 'danger', text: translateStored(t, answer.failure) || t('campaigns.audit_failed') })
           return
         }
       }
@@ -92,6 +100,7 @@ export function LaunchWizard({ plan, audit, store, f, picked: pickedProp, onPick
     } catch {
       setNote({ tone: 'danger', text: t('campaigns.audit_failed') })
     } finally {
+      setWait(null)
       setBusy(null)
     }
   }
@@ -100,13 +109,13 @@ export function LaunchWizard({ plan, audit, store, f, picked: pickedProp, onPick
     setBusy('audit')
     setNote(null)
     try {
-      const r = await fetch('/api/campaigns/audit', { method: 'POST' })
-      const body = await r.json().catch(() => ({}))
-      if (!r.ok) setNote({ tone: 'warning', text: body.error || t('campaigns.audit_failed') })
+      const answer = await requestAudit(setWait)
+      if (!answer.ok) setNote({ tone: 'warning', text: answer.refusal || t('campaigns.audit_failed') })
       await onChanged()
     } catch {
       setNote({ tone: 'danger', text: t('campaigns.audit_failed') })
     } finally {
+      setWait(null)
       setBusy(null)
     }
   }
@@ -163,7 +172,7 @@ export function LaunchWizard({ plan, audit, store, f, picked: pickedProp, onPick
   )
   const recheckButton = (withAudit: boolean) => (
     <Button onClick={() => recheck(step.id, withAudit)} loading={busy === 'recheck'} disabled={!!busy && busy !== 'recheck'}>
-      {busy !== 'recheck' && <RefreshCw />}{busy === 'recheck' ? t('wizard.rechecking') : t('wizard.recheck')}
+      {busy !== 'recheck' && <RefreshCw />}{busy !== 'recheck' ? t('wizard.recheck') : wait !== null ? t('campaigns.audit_retry_in', { seconds: wait }) : t('wizard.rechecking')}
     </Button>
   )
 
@@ -228,7 +237,7 @@ export function LaunchWizard({ plan, audit, store, f, picked: pickedProp, onPick
                 {step.id === 'google' && <GoogleStep plan={plan} step={step} text={text} recheckButton={recheckButton} />}
                 {step.id === 'tracking' && <TrackingStep plan={plan} step={step} text={text} recheckButton={recheckButton} />}
                 {step.id === 'launch' && (
-                  <LaunchStep plan={plan} audit={audit} setup={setup} step={step} f={f} intlLocale={intlLocale} busy={busy} text={text}
+                  <LaunchStep plan={plan} audit={audit} setup={setup} step={step} f={f} intlLocale={intlLocale} busy={busy} wait={wait} text={text}
                     overlap={overlap} onOverlap={setOverlap} declareEu={declareEu} onDeclareEu={setDeclareEu}
                     onGoTo={() => pick(null)}
                     budgetDraft={budgetDraft} onBudgetDraft={setBudgetDraft}
@@ -368,8 +377,10 @@ function TrackingStep({ plan, step, text, recheckButton }: { plan: Plan; step: S
   )
 }
 
-function LaunchStep({ plan, audit, setup, step, f, intlLocale, busy, text, overlap, onOverlap, declareEu, onDeclareEu, onGoTo, budgetDraft, onBudgetDraft, onBudget, onAudit, onLaunch }: {
+function LaunchStep({ plan, audit, setup, step, f, intlLocale, busy, wait, text, overlap, onOverlap, declareEu, onDeclareEu, onGoTo, budgetDraft, onBudgetDraft, onBudget, onAudit, onLaunch }: {
   plan: Plan; audit: AuditData | null; setup: ReturnType<typeof setupOf>; step: SetupStep; f: Formats; intlLocale: string; busy: Busy
+  /** Secundele până la următoarea verificare primită de server (numărătoarea de pe buton). */
+  wait: number | null
   text: (b: Blocker) => string
   overlap: Overlap; onOverlap: (v: 'pause' | 'keep') => void; declareEu: boolean; onDeclareEu: (v: boolean) => void
   onGoTo: () => void
@@ -432,7 +443,7 @@ function LaunchStep({ plan, audit, setup, step, f, intlLocale, busy, text, overl
               <span className="block text-xs leading-relaxed text-neutral-500">{t('wizard.audit_desc')}</span>
             </span>
             <Button size="sm" variant={result ? 'secondary' : 'primary'} loading={busy === 'audit'} disabled={!!busy && busy !== 'audit'} onClick={onAudit} className="shrink-0 self-start sm:self-auto">
-              {busy !== 'audit' && <RefreshCw />}{busy === 'audit' ? t('wizard.audit_running') : result ? t('campaigns.audit_again') : t('wizard.audit_run')}
+              {busy !== 'audit' && <RefreshCw />}{busy === 'audit' ? (wait !== null ? t('campaigns.audit_retry_in', { seconds: wait }) : t('wizard.audit_running')) : result ? t('campaigns.audit_again') : t('wizard.audit_run')}
             </Button>
           </div>
           {audit?.error && <Callout tone="danger" className="mt-3">{translateStored(t, audit.error)}</Callout>}

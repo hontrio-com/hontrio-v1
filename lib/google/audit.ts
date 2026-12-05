@@ -306,7 +306,8 @@ export function evaluateAudit(raw: AuditRaw, ctx: AuditContext): AuditResult {
   // se poate număra de mai multe ori, iar ROAS-ul și oprirea de siguranță ar ieși umflate
   const primaryWeb = purchases.filter(p => p.primary && p.origin === 'WEBSITE').length
   if (primaryWeb > 1) checks.push({ id: 'purchase_duplicate', level: 'warning', params: { count: primaryWeb } })
-  if (purchases.length && history.conversions30 === 0) checks.push({ id: 'no_recent_conversions', level: 'info' })
+  // Doar când reclamele chiar au rulat: un cont fără cheltuială nu avea din ce să aibă conversii
+  if (purchases.length && history.cost30 > 0 && history.conversions30 === 0) checks.push({ id: 'no_recent_conversions', level: 'info' })
 
   // ── Campaniile existente ────────────────────────────────────────────────
   const euUndeclared = campaigns.filter(x => x.eu_missing).map(x => x.id)

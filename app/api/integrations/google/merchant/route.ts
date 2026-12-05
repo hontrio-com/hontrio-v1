@@ -5,13 +5,22 @@ import { createAdminClient } from '@/lib/supabase/admin'
 import { logApiError } from '@/lib/logger'
 import { getActiveStore } from '@/lib/stores/active'
 import { merchantIdForStore } from '@/lib/merchant/sync'
+import { MerchantApiError, probeAccount } from '@/lib/merchant/api'
+import { getAccessTokenForUser, GoogleAuthError } from '@/lib/google/oauth'
+import { runAudit, type AuditStore } from '@/lib/ads/audit-run'
 import { getT } from '@/lib/i18n/server'
 
 // =============================================
 // GET   /api/integrations/google/merchant — contul Merchant Center al
 //       magazinului activ și de unde îl știm
 // PATCH /api/integrations/google/merchant — { merchant_center_id?: string|null }
+//       Un cont nou se salvează doar dacă omul îl poate citi cu contul Google
+//       conectat (o cerere mică la Merchant Center). Același cont nu schimbă
+//       nimic. La o schimbare adevărată se șterg întâi potrivirile ofertelor cu
+//       contul vechi, apoi auditul se reface (verificările lui erau pentru cel vechi).
 // =============================================
+
+export const maxDuration = 120
 
 const ROUTE = '/api/integrations/google/merchant'
 
@@ -64,31 +73,79 @@ export async function PATCH(request: Request) {
   const userId = session.user.id
 
   const body = await request.json().catch(() => ({})) as { merchant_center_id?: unknown }
-  const patch: Record<string, unknown> = {}
-  if (body.merchant_center_id !== undefined) {
-    const id = body.merchant_center_id === null ? null : String(body.merchant_center_id).trim()
-    if (id !== null && !/^\d{5,20}$/.test(id)) return NextResponse.json({ error: t('settings.merchant_id_invalid') }, { status: 400 })
-    patch.merchant_center_id = id
-    // Alt cont: ce știam despre ofertele de acolo nu mai e valabil
-    patch.merchant_synced_at = null
-    patch.merchant_data_source = null
-    patch.merchant_label_index = null
-    patch.merchant_error = null
-    // Merchant Center se citește în trecerea pilotului: la următoarea oră a cronului, nu peste o zi
-    patch.ads_synced_at = null
-  }
-  if (!Object.keys(patch).length) return NextResponse.json({ error: t('sync.nothing_to_save') }, { status: 400 })
+  if (body.merchant_center_id === undefined) return NextResponse.json({ error: t('sync.nothing_to_save') }, { status: 400 })
+  const id = body.merchant_center_id === null ? null : String(body.merchant_center_id).trim()
+  if (id !== null && !/^\d{5,20}$/.test(id)) return NextResponse.json({ error: t('settings.merchant_id_invalid') }, { status: 400 })
 
   const supabase = createAdminClient()
-  const { data: store } = await getActiveStore<{ id: string }>(supabase, userId, 'id')
+  const { data: store } = await getActiveStore<AuditStore>(supabase, userId, 'id, user_id, platform, currency, platform_data, google_ads_customer_id, merchant_center_id')
   if (!store) return NextResponse.json({ error: t('sync.store_not_found') }, { status: 404 })
-  const { error } = await supabase.from('stores').update(patch).eq('id', store.id).eq('user_id', userId)
+
+  // Contul cu care lucrează magazinul înainte și după (ales, din Edinio sau cel legat de Google Ads). Dacă rămâne
+  // același, nu se șterge nimic: potrivirile ofertelor și trecerea pilotului sunt tot ale lui
+  const { data: audit } = await supabase.from('google_audits').select('result').eq('store_id', store.id).maybeSingle()
+  const auditMerchant = (audit?.result as { merchant_id?: string | null } | null)?.merchant_id ?? null
+  const before = merchantIdForStore(store, auditMerchant)
+  const after = merchantIdForStore({ ...store, merchant_center_id: id }, auditMerchant)
+  if (before === after) {
+    if ((store.merchant_center_id ?? null) !== id) {
+      const { error } = await supabase.from('stores').update({ merchant_center_id: id }).eq('id', store.id).eq('user_id', userId)
+      if (error) {
+        logApiError(ROUTE, 500, 'Eroare la salvarea contului Merchant', { userId, error: error.message })
+        return NextResponse.json({ error: t('api.save_failed') }, { status: 500 })
+      }
+    }
+    return NextResponse.json({ ok: true, unchanged: true })
+  }
+
+  // Un cont scris de om se salvează doar dacă îl poate citi cu contul Google conectat: unul greșit ar ieși la
+  // iveală abia la sincronizare sau la lansare
+  if (id !== null) {
+    let token: string
+    try {
+      token = await getAccessTokenForUser(userId)
+    } catch (err) {
+      if (!(err instanceof GoogleAuthError)) throw err
+      const missing = err.code === 'invalid_grant'
+      return NextResponse.json({ error: t(missing ? 'settings.merchant_google_missing' : 'settings.merchant_save_failed') }, { status: missing ? 409 : 502 })
+    }
+    try {
+      await probeAccount(token, id)
+    } catch (err) {
+      if (err instanceof MerchantApiError && [400, 401, 403, 404].includes(err.httpStatus)) {
+        return NextResponse.json({ error: t('sync.merchant_denied', { merchant: id, detail: err.message.slice(0, 200) }), reason: 'denied' }, { status: 400 })
+      }
+      logApiError(ROUTE, 502, 'Merchant Center nu a răspuns la verificarea contului', { userId, storeId: store.id, error: err instanceof Error ? err.message : String(err) })
+      return NextResponse.json({ error: t('settings.merchant_save_failed') }, { status: 502 })
+    }
+  }
+
+  // Întâi potrivirile ofertelor cu contul vechi. Dacă ștergerea nu reușește, nu se schimbă nimic și omul
+  // încearcă din nou; invers, magazinul ar trece pe contul nou cu ID-urile și etichetele celui vechi
+  const { error: resetError } = await supabase.from('commerce_offers')
+    .update({ merchant_offer_id: null, merchant_issues: null, merchant_cogs_pushed: null, merchant_label_pushed: null }).eq('store_id', store.id)
+  if (resetError) {
+    logApiError(ROUTE, 500, 'Potrivirile ofertelor cu contul Merchant vechi nu s-au putut șterge', { userId, storeId: store.id, error: resetError.message })
+    return NextResponse.json({ error: t('api.save_failed') }, { status: 500 })
+  }
+  const { error } = await supabase.from('stores').update({
+    merchant_center_id: id,
+    // Alt cont: ce știam despre ofertele de acolo nu mai e valabil
+    merchant_synced_at: null, merchant_data_source: null, merchant_label_index: null, merchant_error: null,
+    // Merchant Center se citește în trecerea pilotului: la următoarea oră a cronului, nu peste o zi
+    ads_synced_at: null,
+  }).eq('id', store.id).eq('user_id', userId)
   if (error) {
     logApiError(ROUTE, 500, 'Eroare la salvarea contului Merchant', { userId, error: error.message })
     return NextResponse.json({ error: t('api.save_failed') }, { status: 500 })
   }
-  if ('merchant_center_id' in patch) {
-    await supabase.from('commerce_offers').update({ merchant_offer_id: null, merchant_issues: null, merchant_cogs_pushed: null, merchant_label_pushed: null }).eq('store_id', store.id)
+
+  // Verificările auditului (Merchant Center legat de Google Ads, al altcuiva) erau pentru contul vechi: se refac
+  // acum, ca pașii de pregătire să arate ce lipsește contului nou, nu abia Google, la lansare
+  try {
+    await runAudit(supabase, { ...store, merchant_center_id: id })
+  } catch (err) {
+    logApiError(ROUTE, 502, 'Auditul de după schimbarea contului Merchant a eșuat', { userId, storeId: store.id, error: err instanceof Error ? err.message : String(err) })
   }
   return NextResponse.json({ ok: true })
 }

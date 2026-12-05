@@ -7,7 +7,7 @@ import { getActiveStore } from '@/lib/stores/active'
 import { isCommercePlatform } from '@/lib/commerce/sync'
 import { loadPlanContext, STORE_PLAN_COLUMNS, type PlanStore } from '@/lib/campaigns/context'
 import { runAudit } from '@/lib/ads/audit-run'
-import { loadApplyEnv, reconcileProducts } from '@/lib/ads/autopilot'
+import { loadApplyEnv, reconcileAfterChange } from '@/lib/ads/autopilot'
 import { launchFromPlan, launchGroup } from '@/lib/google/launch'
 import { AUDIT_FRESH_MS } from '@/lib/google/audit'
 import { translateStored } from '@/lib/i18n/stored'
@@ -25,7 +25,8 @@ import { getT } from '@/lib/i18n/server'
 
 const ROUTE = '/api/campaigns/launch'
 
-export const maxDuration = 120
+// Crearea poate aștepta un minut după Google, apoi caută campania după nume (lib/google/launch.ts)
+export const maxDuration = 300
 
 export async function POST(request: Request) {
   const t = await getT()
@@ -56,21 +57,38 @@ export async function POST(request: Request) {
   if (billing?.billing_suspended_at) return NextResponse.json({ error: t('billing.launch_suspended') }, { status: 402 })
 
   // Lansarea se sprijină pe un audit proaspăt: contul s-ar putea să se fi schimbat de ieri
-  const { data: last } = await supabase.from('google_audits').select('checked_at, customer_id').eq('store_id', store.id).maybeSingle()
-  if (!last || Date.now() - Date.parse(last.checked_at) > AUDIT_FRESH_MS / 4 || last.customer_id !== store.google_ads_customer_id) {
-    await runAudit(supabase, store)
+  const { data: last } = await supabase.from('google_audits').select('checked_at, customer_id, failed_at, version:result->version').eq('store_id', store.id).maybeSingle()
+  const lastGood = !!last && Number((last as { version?: unknown }).version) === 1 && !(last.failed_at && Date.parse(last.failed_at) >= Date.parse(last.checked_at))
+  if (!last || !lastGood || Date.now() - Date.parse(last.checked_at) > AUDIT_FRESH_MS / 4 || last.customer_id !== store.google_ads_customer_id) {
+    let audit: Awaited<ReturnType<typeof runAudit>> = null
+    try {
+      audit = await runAudit(supabase, store)
+    } catch (err) {
+      logApiError(ROUTE, 502, 'Auditul dinaintea lansării a aruncat o eroare', { userId, storeId: store.id, error: err instanceof Error ? err.message : String(err) })
+      return NextResponse.json({ error: t('campaigns.audit_failed'), reason: 'audit_failed' }, { status: 502 })
+    }
+    // Contul nu a putut fi citit acum: nu lansăm pe ce știam de ieri
+    if (audit?.error) return NextResponse.json({ error: translateStored(t, audit.error), reason: 'audit_failed' }, { status: 502 })
   }
 
   const { context, errors } = await loadPlanContext(supabase, userId, store)
   for (const e of errors) logApiError(ROUTE, 500, 'Eroare la citirea datelor magazinului', { userId, error: e })
   if (!context) return NextResponse.json({ error: t('sync.products_read_failed') }, { status: 500 })
 
-  const result = groupId
-    ? await launchGroup(supabase, userId, store, context, groupId, { overlap, declareEu })
-    : await launchFromPlan(supabase, userId, store, context, { overlap, declareEu, expectedType })
+  let result: Awaited<ReturnType<typeof launchFromPlan>>
+  try {
+    result = groupId
+      ? await launchGroup(supabase, userId, store, context, groupId, { overlap, declareEu })
+      : await launchFromPlan(supabase, userId, store, context, { overlap, declareEu, expectedType })
+  } catch (err) {
+    // O eroare neașteptată (rețea, bază de date): rămâne în erori, iar omul află că trebuie să verifice în Google Ads
+    logApiError(ROUTE, 500, 'Lansarea a aruncat o eroare', { userId, storeId: store.id, groupId, error: err instanceof Error ? err.message : String(err) })
+    return NextResponse.json({ error: t('sync.launch_stopped'), reason: 'unexpected' }, { status: 500 })
+  }
   if (!result.ok) {
-    if (result.reason === 'google_error' || result.reason === 'save_failed') {
-      logApiError(ROUTE, 502, 'Lansarea a eșuat', { userId, reason: result.reason, error: result.error, details: result.details })
+    if (result.reason === 'google_error' || result.reason === 'save_failed' || result.reason === 'unknown_outcome') {
+      // Aceleași 5 detalii pe care le vede omul: lista întreagă nu ar încăpea în rândul erorii
+      logApiError(ROUTE, 502, 'Lansarea a eșuat', { userId, storeId: store.id, reason: result.reason, error: result.error, details: result.details?.slice(0, 5), details_total: result.details?.length ?? 0 })
     }
     const conflict = ['blocked', 'group_blocked', 'group_missing', 'audit_missing', 'eu_confirm', 'overlap_choice', 'no_merchant', 'already_active', 'too_many_exclusions', 'type_changed']
     return NextResponse.json({
@@ -85,7 +103,7 @@ export async function POST(request: Request) {
   if (groupId) {
     try {
       const env = await loadApplyEnv(supabase, store.id)
-      if (!('error' in env)) await reconcileProducts(env)
+      if (!('error' in env)) await reconcileAfterChange(env, ROUTE)
     } catch (err) {
       logApiError(ROUTE, 500, 'Produsele campaniei principale n-au putut fi puse la zi', { userId, error: err instanceof Error ? err.message : String(err) })
     }

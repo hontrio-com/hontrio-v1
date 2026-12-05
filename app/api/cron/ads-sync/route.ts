@@ -5,6 +5,7 @@ import { COMMERCE_PLATFORMS } from '@/lib/commerce/sync'
 import { refreshToday, runAutopilot } from '@/lib/ads/autopilot'
 import { safeEqual } from '@/lib/ads/schedule'
 import { beat, logRun } from '@/lib/admin/job-runs'
+import { cronHealth } from '@/lib/admin/cron-health'
 
 // =============================================
 // Cron (din oră în oră): pilotul, o dată pe zi pe fiecare magazin al
@@ -95,6 +96,10 @@ export async function GET(request: Request) {
     }
   }
   await Promise.all(Array.from({ length: Math.min(CONCURRENCY, queue.length) }, worker))
+  // Bătaia cronului spune dacă trecerile au mers: un cron în care toate au picat nu e „în regulă”
+  const health = () => cronHealth(Object.values(results),
+    n => n === 'error' || n.startsWith('error ') || n === 'google_error' || n === 'plan_read',
+    n => n === 'skipped_time' || n === 'locked')
 
   // Cifrele de azi: și pentru magazinele trecute acum (trecerea zilnică citește doar până ieri), cele necitite
   // de cel mai mult timp primele; doar pentru oamenii care folosesc Hontrio acum
@@ -104,7 +109,7 @@ export async function GET(request: Request) {
   if (activeError) logError('/api/cron/ads-sync', 'Nu am putut citi cine folosește Hontrio acum', { error: activeError.message })
   const activeUsers = (active ?? []).map(u => u.id as string)
   if (!activeUsers.length) {
-    await beat('ads-sync', startedAt, true, `${(stores ?? []).length} magazine`) // i18n-ignore (rezumat tehnic)
+    await beat('ads-sync', startedAt, health().ok, health().summary)
     return NextResponse.json({ stores: (stores ?? []).length, results, today })
   }
   const { data: live, error: liveError } = await supabase.from('stores')
@@ -124,6 +129,6 @@ export async function GET(request: Request) {
       today[s.id] = 'error'
     }
   }
-  await beat('ads-sync', startedAt, true, `${(stores ?? []).length} magazine`) // i18n-ignore (rezumat tehnic)
+  await beat('ads-sync', startedAt, health().ok, health().summary)
   return NextResponse.json({ stores: (stores ?? []).length, results, today })
 }

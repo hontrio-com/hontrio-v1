@@ -118,6 +118,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             : NextResponse.json({ error: t('admin.acc_sync_failed', { reason: r.reason }) }, { status: 502 })
         }
         const r = await runAutopilot(store.id, { deadline: Date.now() + 240_000, first: true })
+        // Cronul (sau alt administrator) lucrează chiar acum pe magazin: nu pornește a doua trecere peste ea
+        if (r.note === 'locked') return NextResponse.json({ error: t('admin.acc_pilot_already_running') }, { status: 409 })
         await logRun({ kind: 'autopilot', storeId: store.id, userId: id, trigger: 'admin', startedAt, ok: r.ok, note: r.note })
         await audit('autopilot_run', { store: label, result: r.note.slice(0, 80) })
         return NextResponse.json({ ok: true, message: t('admin.acc_pilot_run_done', { result: r.note.slice(0, 80) }) })

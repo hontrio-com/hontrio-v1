@@ -82,6 +82,7 @@
   "merchant_from_chosen": "(chosen by you)",
   "merchant_from_edinio": "(from Edinio)",
   "merchant_from_ads": "(linked to the Google Ads account)",
+  "merchant_edinio_differs": "Edinio now has the Merchant Center account {{edinio}} connected. Hontrio works with {{current}} until you choose another one from the list.",
   "merchant_none": "We don't know the store's Merchant Center account yet. Check the Google Ads account in Campaigns or enter the Merchant Center ID.",
   "merchant_manual_placeholder": "Merchant Center ID",
   "merchant_use": "Use",

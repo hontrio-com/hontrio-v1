@@ -4,10 +4,10 @@ import { authOptions } from '@/lib/auth/auth.config'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { logApiError } from '@/lib/logger'
 import { getActiveStore } from '@/lib/stores/active'
-import { applyAndLog, loadApplyEnv, reconcileProducts, loadCampaigns } from '@/lib/ads/autopilot'
+import { applyAndLog, loadApplyEnv, reconcileAfterChange, loadCampaigns } from '@/lib/ads/autopilot'
 import { budgetRoom } from '@/lib/ads/optimizer'
 import { isExpired, CLAIM_TTL_MS } from '@/lib/ads/schedule'
-import { loadPlanContext } from '@/lib/campaigns/context'
+import { loadPlanContext, planReadErrors } from '@/lib/campaigns/context'
 import { storedMessage, translateStored } from '@/lib/i18n/stored'
 import { getT } from '@/lib/i18n/server'
 import type { ActionKind } from '@/lib/ads/journal'
@@ -106,16 +106,13 @@ export async function POST(request: Request) {
 
     // Produsele scoase schimbă planul: arborii campaniilor se refac pe loc
     if (kind === 'exclude_products') {
-      const { context } = await loadPlanContext(supabase, env.store.user_id, env.store)
+      const { context, errors } = await loadPlanContext(supabase, env.store.user_id, env.store)
       if (context) {
         env.ctx = context
+        env.degraded = planReadErrors(errors).length > 0
         env.campaigns = await loadCampaigns(supabase, store.id)
-        try {
-          await reconcileProducts(env)
-        } catch (err) {
-          // Propunerea s-a aplicat; arborii se pun la zi oricum la următoarea trecere a pilotului
-          logApiError(ROUTE, 502, 'Arborii de produse n-au putut fi puși la zi', { userId, error: err instanceof Error ? err.message : String(err) })
-        }
+        // Propunerea s-a aplicat; dacă arborii nu se pot pune la zi acum, îi reface următoarea trecere a pilotului
+        await reconcileAfterChange(env, ROUTE)
       }
     }
     return NextResponse.json({ status: 'applied' })

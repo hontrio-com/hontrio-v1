@@ -6,7 +6,7 @@ import { createAdminClient } from '@/lib/supabase/admin'
 import { decrypt, encrypt } from '@/lib/security/encryption'
 import {
   exchangeCode, getRedirectUri, clearCachedAccessToken, revokeToken,
-  GOOGLE_ADS_SCOPE, GOOGLE_OAUTH_STATE_COOKIE,
+  GOOGLE_ADS_SCOPE, GOOGLE_CONTENT_SCOPE, GOOGLE_OAUTH_STATE_COOKIE,
 } from '@/lib/google/oauth'
 import { syncGoogleAdsAccounts } from '@/lib/google/accounts'
 import { logApiError } from '@/lib/logger'
@@ -54,6 +54,11 @@ export async function GET(request: Request) {
     // Consimțământ granular: utilizatorul poate debifa accesul la Google Ads
     if (!tokens.scopes.includes(GOOGLE_ADS_SCOPE)) {
       return back(request, { google_error: 'missing_scope' })
+    }
+    // La fel pentru Merchant Center: fără el Hontrio nu poate citi produsele din Google, deci nu poate lansa nimic.
+    // Conexiunea de dinainte, dacă există, rămâne neschimbată
+    if (!tokens.scopes.includes(GOOGLE_CONTENT_SCOPE)) {
+      return back(request, { google_error: 'missing_merchant_scope' })
     }
     if (!tokens.refreshToken) {
       return back(request, { google_error: 'no_refresh_token' })

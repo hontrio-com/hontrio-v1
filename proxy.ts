@@ -29,11 +29,11 @@ function getHostType(request: NextRequest): 'landing' | 'app' {
 }
 
 /** Mesajul de refuz, în limba cererii (alegerea din cookie, altfel țara și browserul). */
-function forbidden(request: NextRequest, message: (t: TFunction) => string = t => t('api.forbidden')) {
+function forbidden(request: NextRequest, message: (t: TFunction) => string = t => t('api.forbidden'), status = 403) {
   const chosen = request.cookies.get(LOCALE_COOKIE)?.value
   const locale = isLocale(chosen) ? chosen : detectLocale(request.headers.get('x-vercel-ip-country'), request.headers.get('accept-language'))
   const t = createT(locale, MESSAGES[locale], locale === SOURCE_LOCALE ? undefined : MESSAGES[SOURCE_LOCALE])
-  return NextResponse.json({ error: message(t) }, { status: 403 })
+  return NextResponse.json({ error: message(t) }, { status })
 }
 
 // Paginile de cont: deschise fără sesiune
@@ -84,6 +84,19 @@ export async function proxy(request: NextRequest) {
   // Administratorul în contul unui client: ce rămâne doar al clientului (lib/auth/impersonation-rules.ts)
   if (authed && token?.impersonator && blockedWhileImpersonating(pathname, request.method)) {
     return forbidden(request, impersonationBlockedMessage)
+  }
+
+  // Ora administratorului în contul clientului a trecut. Rutele ar citi de aici înainte sesiunea lui de
+  // administrator (lib/auth/auth.config.ts), deci un clic în pagina clientului rămasă deschisă ar lucra pe
+  // magazinul administratorului. Nicio astfel de cerere nu mai trece: API-urile primesc un refuz limpede, iar
+  // paginile trec prin ieșirea din cont, care îi dă înapoi sesiunea de administrator
+  if (authed && token?.impersonator && Date.now() > (Number(token.impersonation?.until) || 0) && !pathname.startsWith('/api/auth')) {
+    if (pathname.startsWith('/api/')) {
+      const denied = forbidden(request, t => t('api.impersonation_expired'), 401)
+      denied.headers.set('x-impersonation', 'expired')
+      return denied
+    }
+    if (request.method === 'GET') return NextResponse.redirect(new URL('/api/auth/impersonation/stop', request.url))
   }
 
   // ===== CORS for API routes =====
@@ -223,9 +236,12 @@ export const config = {
     '/api/admin/:path*',
     '/api/search/:path*',
     '/api/shopify/:path*',
-    // Doar ca să fie refuzate administratorului din contul unui client (rutele își verifică singure sesiunea)
+    // Rutele acestea își verifică singure sesiunea; sunt aici ca regulile administratorului din contul unui
+    // client (ce nu poate face, ora care a trecut) să li se aplice și lor
+    '/api/merchant/:path*',
+    '/api/reports/:path*',
+    '/api/billing/:path*',
     '/api/auth/accept-terms',
-    '/api/billing/profile',
     '/login',
     '/register',
     '/forgot-password',

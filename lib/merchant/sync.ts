@@ -62,7 +62,11 @@ export function feedLabelForStore(store: { merchant_feed_label: string | null; p
 }
 
 export type MerchantSyncResult =
-  | { ok: true; merchant_id: string; products: number; matched: number; pushed: number; removed: number; insights: string[]; changed: number }
+  | {
+    ok: true; merchant_id: string; products: number; matched: number; pushed: number; removed: number; insights: string[]; changed: number
+    /** Lista de produse s-a citit întreagă. Altfel (timpul s-a terminat) s-au scris doar ofertele găsite, iar restul rămâne pe trecerea următoare. */
+    complete: boolean
+  }
   | { ok: false; reason: 'no_store' | 'no_merchant' | 'google_not_connected' | 'denied' | 'failed' }
 
 type OfferRow = OfferRef & {
@@ -248,8 +252,12 @@ export async function syncMerchant(storeId: string, opts: { auditMerchantId?: st
   try {
     token = await getAccessTokenForUser(store.user_id)
   } catch (err) {
-    if (err instanceof GoogleAuthError) return fail('google_not_connected', storedMessage('sync.merchant_google_missing'))
-    throw err
+    if (!(err instanceof GoogleAuthError)) throw err
+    if (err.code === 'invalid_grant') return fail('google_not_connected', storedMessage('sync.merchant_google_missing'))
+    // Google n-a dat tokenul de această dată, dar conexiunea e în regulă: o eroare trecătoare, cu urmă, fără
+    // „contul Google nu este conectat” scris pe magazin
+    logError('merchant-sync', 'Tokenul Google nu a putut fi obținut', { storeId, code: err.code, error: err.message })
+    return { ok: false, reason: 'failed' }
   }
 
   try {
@@ -283,7 +291,9 @@ export async function syncMerchant(storeId: string, opts: { auditMerchantId?: st
 
     const matched = [...matches.values()]
     const feed = dominantFeed(matched)
-    const labelIndex = store.merchant_label_index ?? freeLabelIndex(products)
+    // Indicele etichetei se alege o singură dată și rămâne: doar din lista întreagă (pe una tăiată, o etichetă
+    // folosită de om în produsele necitite ar părea liberă)
+    const labelIndex = store.merchant_label_index ?? (complete ? freeLabelIndex(products) : null)
 
     // 2. Etichetele, în sursa suplimentară (un cost trimis cândva se scoate odată cu ele)
     let pushed = 0
@@ -293,7 +303,8 @@ export async function syncMerchant(storeId: string, opts: { auditMerchantId?: st
       cogs: null as number | null,
       label: wantedLabel(opts.labels, labelIndex, o.offer_id, o.merchant_label_pushed),
     })
-    const sendList = offers.filter(o => {
+    // Fără indice (lista tăiată la prima sincronizare) nu se trimite și nu se șterge nicio etichetă
+    const sendList = labelIndex === null && !complete ? [] : offers.filter(o => {
       if (!matches.has(o.offer_id)) return false
       const w = wanted(o)
       return w.cogs !== o.merchant_cogs_pushed || w.label !== o.merchant_label_pushed
@@ -334,6 +345,14 @@ export async function syncMerchant(storeId: string, opts: { auditMerchantId?: st
       }
     }
 
+    // Lista de produse s-a oprit la timp: s-au scris doar ofertele găsite. Produsele străine, eticheta feedului și
+    // ora sincronizării s-ar socoti pe o parte din cont (lista străinelor s-ar goli, iar produsele lor ar reintra
+    // în campanie), deci rămân cum erau, iar trecerea următoare citește lista întreagă
+    if (!complete) {
+      if (dataSource !== store.merchant_data_source) await supabase.from('stores').update({ merchant_data_source: dataSource }).eq('id', storeId)
+      return { ok: true, merchant_id: merchantId, products: products.length, matched: matches.size, pushed, removed, insights: [], changed, complete: false }
+    }
+
     // 3. Rapoartele de piață. Un raport de prețuri gol nu îl înlocuiește pe ultimul plin: regula prețului din plan
     //    l-ar citi ca „fără reper” și ar pune la loc într-o zi tot ce scosese prețul (îl uită singură după
     //    MARKET_MAX_AGE_DAYS zile, dacă rămâne gol)
@@ -361,7 +380,7 @@ export async function syncMerchant(storeId: string, opts: { auditMerchantId?: st
       merchant_error: null,
     }).eq('id', storeId)
 
-    return { ok: true, merchant_id: merchantId, products: products.length, matched: matches.size, pushed, removed, insights: insights.map(i => i.kind), changed }
+    return { ok: true, merchant_id: merchantId, products: products.length, matched: matches.size, pushed, removed, insights: insights.map(i => i.kind), changed, complete: true }
   } catch (err) {
     if (err instanceof MerchantApiError) {
       const denied = err.httpStatus === 401 || err.httpStatus === 403

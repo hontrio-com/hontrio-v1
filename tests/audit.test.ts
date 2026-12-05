@@ -89,6 +89,16 @@ test('declarația UE, suprapunerile și campania Search', () => {
   assert.deepEqual(r.checks.map(c => [c.id, c.level]), [['eu_undeclared', 'choice'], ['overlap', 'choice'], ['search_active', 'info']])
 })
 
+test('un cont fără reclame în ultimele 30 de zile nu este trimis să verifice eticheta de conversie', () => {
+  // Fără cheltuială nu avea din ce să apară o conversie: „nicio conversie recentă” ar fi o alarmă falsă
+  const quiet = evaluateAudit(raw({ campaigns: [], metrics30: [] }), ctx)
+  assert.ok(!ids(quiet).includes('no_recent_conversions'))
+  const spent = evaluateAudit(raw({
+    metrics30: [{ campaign: { id: '50', advertisingChannelType: 'SEARCH' }, metrics: { costMicros: '5000000', conversions: 0, conversionsValue: 0 } }],
+  }), ctx)
+  assert.ok(ids(spent).includes('no_recent_conversions'))
+})
+
 test('o campanie Search pornită care n-a cheltuit nimic în 30 de zile nu prinde căutările pe brand', () => {
   // Ca la primul client: o campanie Search pornită, fără nicio afișare într-un an
   const idle = evaluateAudit(raw({

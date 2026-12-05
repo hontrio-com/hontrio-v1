@@ -14,6 +14,7 @@
   "syncing": "Sincronizare în curs…",
   "first_sync": "Prima sincronizare este în curs. Poate dura câteva minute.",
   "sync_done": "Sincronizare completă: {{offers}} și {{orders}}.",
+  "sync_partial": "Am adus până acum {{offers}} și {{orders}}. Restul vine la sincronizările următoare, în fundal.",
   "revoked": "Acces oprit",
   "revoked_desc": "Accesul Hontrio a fost oprit din Edinio. Reconectează magazinul ca sincronizarea să continue.",
   "reconnect": "Reconectează Edinio",

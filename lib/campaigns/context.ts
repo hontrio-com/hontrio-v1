@@ -70,15 +70,20 @@ export function statusesKnown(setup: StoreSetup, store: { merchant_synced_at: st
     : !!store.merchant_synced_at
 }
 
-export function parseAudit(row: { checked_at: string; customer_id: string; result: unknown } | null): StoredAudit | null {
+/**
+ * Auditul păstrat. `result` = ultimul rezultat bun; `error` = citirea de după el nu a reușit (sau nu există
+ * încă niciun rezultat bun). Cu amândouă, blocajele rezultatului rămân valabile până la o citire reușită.
+ */
+export function parseAudit(row: { checked_at: string; customer_id: string; result: unknown; failed_at?: string | null; failure?: string | null } | null): StoredAudit | null {
   if (!row) return null
   const r = row.result as (AuditResult & { error?: undefined }) | { error?: string } | null
   const ok = !!r && (r as AuditResult).version === 1
+  const failedAfter = !!row.failure && !!row.failed_at && Date.parse(row.failed_at) >= Date.parse(row.checked_at)
   return {
     checked_at: row.checked_at,
     customer_id: row.customer_id,
     result: ok ? (r as AuditResult) : null,
-    error: ok ? null : ((r as { error?: string } | null)?.error ?? null),
+    error: ok ? (failedAfter ? row.failure! : null) : ((r as { error?: string } | null)?.error ?? row.failure ?? null),
   }
 }
 
@@ -86,6 +91,14 @@ export function parseAudit(row: { checked_at: string; customer_id: string; resul
  * Planul magazinului, cu tot contextul lui. `errors` = ce n-a putut fi citit
  * (le scrie apelantul); fără oferte nu se poate socoti nimic, deci `context` e null.
  */
+/**
+ * Erorile de citire dintre cele întoarse de loadPlanContext: cu ele planul e socotit pe date lipsă (vânzări,
+ * grupe, audit). Scrierea hotărârilor lângă oferte (set_plan_offers) nu schimbă planul, deci nu se numără.
+ */
+export function planReadErrors(errors: string[]): string[] {
+  return errors.filter(e => !e.startsWith('set_plan_offers'))
+}
+
 export async function loadPlanContext(supabase: Supabase, userId: string, store: PlanStore): Promise<{ context: PlanContext | null; errors: string[] }> {
   const setup = storeSetup(store)
   if (!setup) return { context: null, errors: [] }
@@ -98,7 +111,7 @@ export async function loadPlanContext(supabase: Supabase, userId: string, store:
     supabase.from('ad_campaigns').select('id, daily_budget, mode, max_daily_budget, chosen_type').eq('store_id', store.id).eq('status', 'draft').maybeSingle(),
     // Contul Google Ads e al magazinului
     googleConnected ? storeAdsAccount(supabase, userId, store.google_ads_customer_id) : null,
-    supabase.from('google_audits').select('checked_at, customer_id, result').eq('store_id', store.id).maybeSingle(),
+    supabase.from('google_audits').select('checked_at, customer_id, result, failed_at, failure').eq('store_id', store.id).maybeSingle(),
     supabase.from('ad_product_groups').select(GROUP_COLUMNS).eq('store_id', store.id).order('position', { ascending: true }),
     // Bugetul campaniilor care rulează: avertismentele grupelor văd tot ce cheltuie magazinul
     supabase.from('ad_campaigns').select('product_group_id, daily_budget').eq('store_id', store.id).eq('status', 'active').not('google_campaign_id', 'is', null),
@@ -118,6 +131,10 @@ export async function loadPlanContext(supabase: Supabase, userId: string, store:
 
   // Grupele: fiecare ofertă în cel mult una; produsele celor lansate ies din campania principală
   const groups = ((groupsRes.data ?? []) as Record<string, unknown>[]).map(parseGroup)
+  // Grupa a cărei campanie rulează e lansată, chiar dacă starea ei a rămas în urmă (scrierea a căzut după lansare):
+  // altfel campania principală i-ar păstra produsele și grupa s-ar putea lansa a doua oară
+  const runningGroups = new Set((liveRes.data ?? []).map(r => r.product_group_id as string | null).filter(Boolean))
+  for (const g of groups) if (g.status === 'draft' && runningGroups.has(g.id)) g.status = 'live'
   const assigned = assignGroups(ads.data.offers.map(groupOfferOf), groups)
   const liveGroups = new Set(groups.filter(g => g.status === 'live').map(g => g.id))
 

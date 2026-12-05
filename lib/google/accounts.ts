@@ -40,11 +40,13 @@ export async function syncGoogleAdsAccounts(userId: string, connectionId: string
     const { data: existing } = await supabase.from('google_ads_accounts').select('customer_id').eq('user_id', userId)
     const currentIds = new Set(accounts.map(a => a.customerId))
     const stale = (existing || []).map(a => a.customer_id).filter(id => !currentIds.has(id))
-    if (stale.length) {
-      await supabase.from('google_ads_accounts').delete().eq('user_id', userId).in('customer_id', stale)
-      // Alt cont (sau niciunul): pilotul trece pe magazin la ora următoare, nu peste o zi
-      await supabase.from('stores').update({ google_ads_customer_id: null, ads_synced_at: null, ads_today_at: null }).eq('user_id', userId).in('google_ads_customer_id', stale)
-    }
+    if (stale.length) await supabase.from('google_ads_accounts').delete().eq('user_id', userId).in('customer_id', stale)
+    // Magazinele al căror cont nu mai e printre cele văzute acum își pierd contul (pilotul trece pe ele la ora
+    // următoare, nu peste o zi). Se compară cu lista de acum, nu cu rândurile vechi: după o reconectare cu alt
+    // cont Google acelea au dispărut odată cu conexiunea, iar magazinul rămânea pe un cont pe care nimeni nu-l mai vede
+    const { data: pointing } = await supabase.from('stores').select('id, google_ads_customer_id').eq('user_id', userId).not('google_ads_customer_id', 'is', null)
+    const lost = (pointing ?? []).filter(s => !currentIds.has(String(s.google_ads_customer_id))).map(s => s.id as string)
+    if (lost.length) await supabase.from('stores').update({ google_ads_customer_id: null, ads_synced_at: null, ads_today_at: null }).in('id', lost)
   }
 
   if (accounts.length) {

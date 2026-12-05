@@ -16,6 +16,7 @@ import { refreshIfStale } from '@/lib/commerce/refresh'
 
 type StoreRow = PlanStore & {
   sync_status: string | null; last_error: string | null; products_count: number | null; orders_count: number | null
+  sync_failures: number | null; next_sync_at: string | null
 }
 
 // =============================================
@@ -45,7 +46,7 @@ export async function GET(request: Request) {
   const supabase = createAdminClient()
   const [storeRes, googleRes] = await Promise.all([
     getActiveStore<StoreRow>(supabase, userId,
-      `${STORE_PLAN_COLUMNS}, sync_status, last_error, products_count, orders_count`),
+      `${STORE_PLAN_COLUMNS}, sync_status, last_error, products_count, orders_count, sync_failures, next_sync_at`),
     supabase.from('google_connections').select('status, google_email').eq('user_id', userId).maybeSingle(),
   ])
   if (storeRes.error) {

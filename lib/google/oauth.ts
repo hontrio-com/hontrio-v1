@@ -1,6 +1,7 @@
 import { createAdminClient } from '@/lib/supabase/admin'
 import { decrypt } from '@/lib/security/encryption'
 import { storedMessage } from '@/lib/i18n/stored'
+import { tokenCache } from './token-cache'
 
 // =============================================
 // Google OAuth 2.0 — conectarea contului Google Ads / Merchant Center
@@ -108,7 +109,12 @@ function decodeJwtPayload(jwt: unknown): Record<string, unknown> | null {
 
 // ─── Access token din refresh token (cu cache în memorie) ─────────────────────
 
-const tokenCache = new Map<string, { token: string; expiresAt: number }>()
+/**
+ * Cât trebuie să mai trăiască un token ca să fie dat mai departe: mai mult decât cea mai lungă cerere a noastră
+ * (300 s), ca o trecere a pilotului să nu rămână cu el expirat la mijloc.
+ */
+const MIN_TOKEN_LIFE_MS = 6 * 60_000
+
 
 export async function refreshAccessToken(refreshToken: string): Promise<{ accessToken: string; expiresIn: number }> {
   const { clientId, clientSecret } = getClientCredentials()
@@ -138,22 +144,27 @@ export async function refreshAccessToken(refreshToken: string): Promise<{ access
  * activă în retrasă), îi spune omului că pilotul nu-i mai poate proteja campaniile care rulează.
  */
 export async function getAccessTokenForUser(userId: string): Promise<string> {
-  const cached = tokenCache.get(userId)
-  if (cached && cached.expiresAt > Date.now() + 60_000) return cached.token
-
+  // Conexiunea se citește de fiecare dată (un rând): tokenul ținut minte e bun doar pentru conexiunea de acum
   const supabase = createAdminClient()
-  const { data: conn } = await supabase
+  const { data: conn, error: readError } = await supabase
     .from('google_connections')
     .select('id, refresh_token_encrypted, status')
     .eq('user_id', userId)
     .maybeSingle()
 
-  if (!conn) throw new GoogleAuthError('Contul Google nu este conectat', 'invalid_grant')
-  if (conn.status === 'revoked') throw new GoogleAuthError('Accesul Google a fost revocat', 'invalid_grant')
+  // O citire nereușită nu înseamnă acces retras: trece la următoarea încercare
+  if (readError) throw new GoogleAuthError(`Conexiunea Google nu s-a putut citi: ${readError.message}`, 'refresh')
+  if (!conn || conn.status === 'revoked') {
+    tokenCache.delete(userId)
+    throw new GoogleAuthError(conn ? 'Accesul Google a fost revocat' : 'Contul Google nu este conectat', 'invalid_grant')
+  }
+
+  const cached = tokenCache.get(userId)
+  if (cached && cached.grant === conn.refresh_token_encrypted && cached.expiresAt > Date.now() + MIN_TOKEN_LIFE_MS) return cached.token
 
   try {
     const { accessToken, expiresIn } = await refreshAccessToken(decrypt(conn.refresh_token_encrypted))
-    tokenCache.set(userId, { token: accessToken, expiresAt: Date.now() + expiresIn * 1000 })
+    tokenCache.set(userId, { token: accessToken, expiresAt: Date.now() + expiresIn * 1000, grant: conn.refresh_token_encrypted })
     return accessToken
   } catch (err) {
     if (err instanceof GoogleAuthError && err.code === 'invalid_grant') {
@@ -178,6 +189,14 @@ export async function getAccessTokenForUser(userId: string): Promise<string> {
 
 export function clearCachedAccessToken(userId: string) {
   tokenCache.delete(userId)
+}
+
+/**
+ * Mesajul de păstrat sau de arătat pentru o eroare de token. „Acces retras” doar când Google chiar l-a retras
+ * (invalid_grant); o cerere de token care nu a reușit de data aceasta trece singură, iar conexiunea rămâne bună.
+ */
+export function googleAuthMessage(err: GoogleAuthError): string {
+  return err.code === 'invalid_grant' ? storedMessage('sync.google_access_revoked') : storedMessage('sync.google_token_unavailable')
 }
 
 /** Revocă tokenul la Google (best effort). */

@@ -7,6 +7,7 @@ import { syncMerchant } from '@/lib/merchant/sync'
 import { labelsForStore } from '@/lib/ads/autopilot'
 import { STORE_PLAN_COLUMNS, type PlanStore } from '@/lib/campaigns/context'
 import { getT } from '@/lib/i18n/server'
+import { logApiError } from '@/lib/logger'
 
 // =============================================
 // POST /api/merchant/sync — reîmprospătează acum datele din Merchant Center
@@ -18,6 +19,7 @@ import { getT } from '@/lib/i18n/server'
 export const maxDuration = 300
 
 const MIN_GAP_MS = 60_000
+const ROUTE = '/api/merchant/sync'
 
 export async function POST() {
   const t = await getT()
@@ -28,13 +30,21 @@ export async function POST() {
   const supabase = createAdminClient()
   const { data: store } = await getActiveStore<PlanStore>(supabase, userId, STORE_PLAN_COLUMNS)
   if (!store) return NextResponse.json({ error: t('sync.platform_unsupported') }, { status: 400 })
-  if (store.merchant_synced_at && Date.now() - Date.parse(store.merchant_synced_at) < MIN_GAP_MS) {
-    return NextResponse.json({ error: t('campaigns.audit_too_soon') }, { status: 429 })
+  const wait = store.merchant_synced_at ? Math.ceil((MIN_GAP_MS - (Date.now() - Date.parse(store.merchant_synced_at))) / 1000) : 0
+  if (wait > 0) {
+    return NextResponse.json({ error: t('campaigns.audit_too_soon'), retry_after: wait }, { status: 429, headers: { 'Retry-After': String(wait) } })
   }
 
-  // Etichetele rămân pe ofertele scoase cât timp o campanie care rulează filtrează după ele
-  const labels = await labelsForStore(supabase, store)
-  const result = await syncMerchant(store.id, { labels, deadline: Date.now() + 250_000 })
+  let result: Awaited<ReturnType<typeof syncMerchant>>
+  try {
+    // Etichetele rămân pe ofertele scoase cât timp o campanie care rulează filtrează după ele
+    const labels = await labelsForStore(supabase, store)
+    result = await syncMerchant(store.id, { labels, deadline: Date.now() + 250_000 })
+  } catch (err) {
+    // Timp depășit la Google sau o citire căzută din bază: cu urmă în erori și cu un răspuns pe care cardul îl poate arăta
+    logApiError(ROUTE, 502, 'Sincronizarea Merchant Center a eșuat', { userId, storeId: store.id, error: err instanceof Error ? err.message : String(err) })
+    return NextResponse.json({ error: t('settings.merchant_sync_failed'), reason: 'failed' }, { status: 502 })
+  }
   if (!result.ok) {
     const key = result.reason === 'no_merchant' ? 'settings.merchant_none' : result.reason === 'google_not_connected' ? 'settings.merchant_google_missing' : 'settings.merchant_sync_failed'
     return NextResponse.json({ error: t(key), reason: result.reason }, { status: result.reason === 'no_merchant' || result.reason === 'google_not_connected' ? 409 : 502 })

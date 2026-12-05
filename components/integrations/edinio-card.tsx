@@ -71,7 +71,8 @@ export function EdinioStoreCard({ store, onChanged, onDisconnected, header, leav
       const r = await fetch(`/api/stores/${store.id}/sync`, { method: 'POST' })
       const d = await r.json()
       if (!r.ok) setNotice({ ok: false, text: d.error || t('edinio.error_generic') })
-      else setNotice({ ok: true, text: t('edinio.sync_done', { offers: t('common.offers_count', { count: Number(d.synced ?? 0) }), orders: t('common.orders_count', { count: Number(d.orders ?? 0) }) }) })
+      // Trecerea s-a oprit înainte de capăt (magazin mare sau Edinio a cerut o pauză): restul vine la următoarele
+      else setNotice({ ok: true, text: t(d.complete === false ? 'edinio.sync_partial' : 'edinio.sync_done', { offers: t('common.offers_count', { count: Number(d.synced ?? 0) }), orders: t('common.orders_count', { count: Number(d.orders ?? 0) }) }) })
       onChanged()
     } catch { setNotice({ ok: false, text: t('edinio.error_generic') }) }
     finally { setSyncing(false) }

@@ -44,7 +44,7 @@ const PLATFORMS: { id: CommercePlatform; method: Method; sub: string; desc: stri
 ]
 const KEY_FORMS: readonly string[] = ['gomag', 'merchantpro', 'opencart'] satisfies KeyStorePlatform[]
 const EDINIO_ERRORS = ['access_denied', 'state', 'expired', 'store_read', 'save', 'rate_limited', 'not_configured']
-const GOOGLE_ERRORS = ['access_denied', 'missing_scope', 'no_refresh_token', 'state', 'rate_limited', 'not_configured']
+const GOOGLE_ERRORS = ['access_denied', 'missing_scope', 'missing_merchant_scope', 'no_refresh_token', 'state', 'rate_limited', 'not_configured']
 const WOO_TUTORIAL = [1, 2, 3, 4]
 const LAST = 3
 

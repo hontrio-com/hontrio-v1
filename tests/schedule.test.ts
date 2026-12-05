@@ -53,6 +53,7 @@ test('o propunere expiră după 7 zile, chiar dacă pilotul n-a apucat s-o treac
 test('erorile Google care trec singure se reiau la ora următoare; celelalte se spun omului', () => {
   assert.equal(isTransientGoogleError(new GoogleAdsApiError('quota', 429, 'quotaError.RESOURCE_EXHAUSTED')), true)
   assert.equal(isTransientGoogleError(new GoogleAdsApiError('down', 503, null)), true)
+  assert.equal(isTransientGoogleError(new GoogleAdsApiError('token refuzat', 401, null)), true)
   assert.equal(isTransientGoogleError(new GoogleAdsApiError('internal', 400, 'internalError.TRANSIENT_ERROR')), true)
   assert.equal(isTransientGoogleError(new GoogleAdsApiError('denied', 403, 'authorizationError.USER_PERMISSION_DENIED')), false)
   assert.equal(isTransientGoogleError(new GoogleAdsApiError('bad query', 400, 'queryError.UNRECOGNIZED_FIELD')), false)

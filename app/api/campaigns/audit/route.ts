@@ -33,12 +33,22 @@ export async function POST() {
   if (!store) return NextResponse.json({ error: t('sync.platform_unsupported') }, { status: 400 })
   if (!store.google_ads_customer_id) return NextResponse.json({ error: t('campaigns.audit_no_account') }, { status: 400 })
 
-  const { data: last } = await supabase.from('google_audits').select('checked_at').eq('store_id', store.id).maybeSingle()
-  if (last && Date.now() - Date.parse(last.checked_at) < MIN_GAP_MS) {
-    return NextResponse.json({ error: t('campaigns.audit_too_soon') }, { status: 429 })
+  // Ultima citire, reușită sau nu. Răspunsul spune câte secunde mai sunt, ca butonul să le numere (altfel omul
+  // apasă întruna și primește doar refuzuri)
+  const { data: last } = await supabase.from('google_audits').select('checked_at, failed_at').eq('store_id', store.id).maybeSingle()
+  const lastAt = Math.max(Date.parse(last?.checked_at ?? '') || 0, Date.parse(last?.failed_at ?? '') || 0)
+  const wait = Math.ceil((MIN_GAP_MS - (Date.now() - lastAt)) / 1000)
+  if (wait > 0) {
+    return NextResponse.json({ error: t('campaigns.audit_too_soon'), retry_after: wait }, { status: 429, headers: { 'Retry-After': String(wait) } })
   }
 
-  const audit = await runAudit(supabase, store)
+  let audit: Awaited<ReturnType<typeof runAudit>>
+  try {
+    audit = await runAudit(supabase, store)
+  } catch (err) {
+    logApiError(ROUTE, 502, 'Auditul a aruncat o eroare', { userId, storeId: store.id, error: err instanceof Error ? err.message : String(err) })
+    return NextResponse.json({ error: t('campaigns.audit_failed') }, { status: 502 })
+  }
   if (!audit) return NextResponse.json({ error: t('campaigns.audit_no_account') }, { status: 400 })
   return NextResponse.json({ audit })
 }
