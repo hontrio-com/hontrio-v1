@@ -233,6 +233,25 @@ export function wantedLabel(labels: MerchantLabels, labelIndex: number | null, o
   return labels && labelIndex !== null ? labels.get(offerId) ?? null : null
 }
 
+/** Pauza dintre două citiri ale aceluiași cont pornite de om (cardul Merchant Center, „Sincronizează acum”). */
+export const MERCHANT_MIN_GAP_MS = 60_000
+
+/** Cu mai puțin timp rămas, citirea de după sincronizarea magazinului nu mai pornește: ar ieși o listă tăiată. */
+export const MERCHANT_MIN_TIME_MS = 60_000
+
+/**
+ * De ce nu se citește Merchant Center după „Sincronizează acum” (null = se citește).
+ * Starea produselor la Google vine din Merchant Center, nu din magazin, iar omul care apasă sincronizarea le
+ * așteaptă pe amândouă. Fără cont Google legat nu este nimic de citit, iar o încercare ar scrie pe magazin o
+ * eroare despre un cont pe care omul nu l-a legat niciodată.
+ */
+export function afterSyncSkip(i: { googleActive: boolean; syncedAt: string | null; nowMs: number; deadlineMs: number }): 'no_google' | 'no_time' | 'recent' | null {
+  if (!i.googleActive) return 'no_google'
+  if (i.deadlineMs - i.nowMs < MERCHANT_MIN_TIME_MS) return 'no_time'
+  if (i.syncedAt && i.nowMs - Date.parse(i.syncedAt) < MERCHANT_MIN_GAP_MS) return 'recent'
+  return null
+}
+
 export async function syncMerchant(storeId: string, opts: { auditMerchantId?: string | null; labels: MerchantLabels; deadline?: number }): Promise<MerchantSyncResult> {
   const supabase = createAdminClient()
   const { data: store } = await supabase.from('stores').select(STORE_COLUMNS).eq('id', storeId).maybeSingle<StoreRow>()

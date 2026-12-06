@@ -16,6 +16,7 @@ import { useFormats } from '@/components/app/formats'
 import { Pagination } from '@/components/app/pagination'
 import { forgetPages, pageKey, prefetchPage, revealListTop, usePage, warmImages } from '@/components/app/paged'
 import { PeriodPills, ProductCard, ProductCardSkeleton, SearchPill, SortPill, type CatalogOffer } from '@/components/products/parts'
+import { withGoogleNote } from '@/lib/commerce/sync-note'
 
 // =============================================
 // Produse — ofertele magazinului pe carduri, cu poza în prim-plan, prețul,
@@ -144,7 +145,7 @@ function ProductsView() {
       const d = await r.json().catch(() => ({}))
       if (!r.ok) setNotice({ ok: false, text: d.error || t('catalog.sync_error') })
       // Un magazin mare nu încape într-o rulare: restul vine la sincronizările următoare
-      else setNotice({ ok: true, text: t(d.complete === false ? 'catalog.sync_partial' : 'edinio.sync_done', { offers: t('common.offers_count', { count: Number(d.synced ?? 0) }), orders: t('common.orders_count', { count: Number(d.orders ?? 0) }) }) })
+      else setNotice({ ok: true, text: withGoogleNote(t, t(d.complete === false ? 'catalog.sync_partial' : 'edinio.sync_done', { offers: t('common.offers_count', { count: Number(d.synced ?? 0) }), orders: t('common.orders_count', { count: Number(d.orders ?? 0) }) }), d.google) })
       forgetPages('/api/catalog')
       reload()
     } catch {

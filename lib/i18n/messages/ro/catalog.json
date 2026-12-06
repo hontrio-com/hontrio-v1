@@ -60,5 +60,7 @@
   "store_error": "Magazinul {{platform}} nu a răspuns la ultima sincronizare. Încercăm din nou la fiecare sincronizare.",
   "store_unreachable": "Nu răspunde",
   "reconnect": "Reconectează magazinul",
-  "sync_partial": "Am adus până acum {{offers}} și {{orders}}. Magazinul este mare, așa că restul vine la sincronizările următoare, în fundal."
+  "sync_partial": "Am adus până acum {{offers}} și {{orders}}. Magazinul este mare, așa că restul vine la sincronizările următoare, în fundal.",
+  "sync_google_done": "Am recitit și stările produselor din Merchant Center.",
+  "sync_google_failed": "Stările produselor din Merchant Center nu au putut fi recitite acum."
 }

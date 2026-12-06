@@ -5,7 +5,9 @@ import {
   dominantFeed, foreignItems, freeLabelIndex, matchProducts, normalizeLink, ownStatusHolds, replacesPlatformStatus, shoppingIssues, shoppingStatus,
   type OfferRef,
 } from '@/lib/merchant/match'
-import { wantedLabel } from '@/lib/merchant/sync'
+import { afterSyncSkip, MERCHANT_MIN_GAP_MS, MERCHANT_MIN_TIME_MS, wantedLabel } from '@/lib/merchant/sync'
+import { withGoogleNote } from '@/lib/commerce/sync-note'
+import type { TFunction } from '@/lib/i18n/translate'
 
 // Potrivirea produselor din Merchant Center cu ofertele magazinului, pe
 // formatele de ID ale aplicațiilor de feed, și starea lor la Shopping.
@@ -168,4 +170,30 @@ test('produsele străine din Merchant Center: aceeași etichetă de feed și pot
   assert.deepEqual(foreignItems(products, own, null, 'RO').sort(), ['old-site-1', 'old-site-2', 'other-feed'])
   // Un cont doar cu produsele magazinului: nimic străin
   assert.deepEqual(foreignItems([mc('own-1', status(['RO']))], own, 'RO', 'RO'), [])
+})
+
+test('„Sincronizează acum” citește și Merchant Center doar când are ce citi, are timp și nu a citit adineauri', () => {
+  const now = Date.parse('2026-12-06T20:00:00Z')
+  const base = { googleActive: true, syncedAt: '2026-12-06T09:15:20Z', nowMs: now, deadlineMs: now + 200_000 }
+  assert.equal(afterSyncSkip(base), null)
+  // un cont necitit niciodată se citește
+  assert.equal(afterSyncSkip({ ...base, syncedAt: null }), null)
+  // fără cont Google legat (sau cu accesul retras) nu se încearcă nimic
+  assert.equal(afterSyncSkip({ ...base, googleActive: false }), 'no_google')
+  assert.equal(afterSyncSkip({ ...base, googleActive: false, syncedAt: null }), 'no_google')
+  // sincronizarea magazinului a luat aproape tot timpul cererii
+  assert.equal(afterSyncSkip({ ...base, deadlineMs: now + MERCHANT_MIN_TIME_MS - 1 }), 'no_time')
+  assert.equal(afterSyncSkip({ ...base, deadlineMs: now + MERCHANT_MIN_TIME_MS }), null)
+  assert.equal(afterSyncSkip({ ...base, deadlineMs: now - 1 }), 'no_time')
+  // contul a fost citit adineauri (a doua apăsare la rând)
+  assert.equal(afterSyncSkip({ ...base, syncedAt: new Date(now - MERCHANT_MIN_GAP_MS + 1).toISOString() }), 'recent')
+  assert.equal(afterSyncSkip({ ...base, syncedAt: new Date(now - MERCHANT_MIN_GAP_MS).toISOString() }), null)
+})
+
+test('mesajul sincronizării spune ce s-a întâmplat cu stările de la Google', () => {
+  const t = ((key: string) => `[${key}]`) as unknown as TFunction
+  assert.equal(withGoogleNote(t, 'Gata.', 'synced'), 'Gata. [catalog.sync_google_done]')
+  assert.equal(withGoogleNote(t, 'Gata.', 'failed'), 'Gata. [catalog.sync_google_failed]')
+  // o citire sărită sau tăiată de timp nu adaugă nimic (un răspuns de la codul vechi nu are câmpul)
+  for (const google of ['partial', null, undefined, 'altceva']) assert.equal(withGoogleNote(t, 'Gata.', google), 'Gata.')
 })

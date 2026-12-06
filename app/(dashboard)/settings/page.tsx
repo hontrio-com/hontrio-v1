@@ -35,6 +35,7 @@ import { KeyStoreForm, type KeyStorePlatform } from '@/components/integrations/k
 import { IntegrationCard } from '@/components/integrations/integration-card'
 import { GoogleProductLogo, PlatformLogo, PlatformMark } from '@/components/integrations/platform-logo'
 import { COMMERCE_PLATFORMS, PLATFORM_NAMES, isCommercePlatform, type CommercePlatform } from '@/lib/commerce/platforms'
+import { withGoogleNote } from '@/lib/commerce/sync-note'
 import { SupportAccess } from '@/components/settings/support-access'
 
 const KEY_FORMS: KeyStorePlatform[] = ['gomag', 'merchantpro', 'opencart']
@@ -341,9 +342,11 @@ function SettingsView() {
       const r = await fetch(`/api/stores/${s.id}/sync`, { method: 'POST' }); const d = await r.json()
       if (!r.ok) { toast.error(d.error); return }
       // Un magazin mare nu încape într-o rulare: restul vine la sincronizările următoare
-      toast.success(d.complete === false
+      toast.success(withGoogleNote(t, d.complete === false
         ? t('catalog.sync_partial', { offers: t('common.offers_count', { count: Number(d.synced ?? 0) }), orders: t('common.orders_count', { count: Number(d.orders ?? 0) }) })
-        : t('settings.sync_complete', { count: Number(d.synced ?? 0) })); fetchStore()
+        : t('settings.sync_complete', { count: Number(d.synced ?? 0) }), d.google)); fetchStore()
+      // Cardul Merchant Center arată ora ultimei citiri, făcută acum odată cu sincronizarea
+      if (d.google) fetchGoogle()
     } catch { toast.error(t('settings.error_sync')) } finally { setSyncingId(null) }
   }
 

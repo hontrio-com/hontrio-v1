@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ExternalLink, Loader2, RefreshCw, Unplug } from 'lucide-react'
 import { useT } from '@/lib/i18n/context'
 import { translateStored } from '@/lib/i18n/stored'
+import { withGoogleNote } from '@/lib/commerce/sync-note'
 import { Card, CardHeader } from '@/components/app/surface'
 import { Badge } from '@/components/app/badge'
 import { Button } from '@/components/app/button'
@@ -72,7 +73,7 @@ export function EdinioStoreCard({ store, onChanged, onDisconnected, header, leav
       const d = await r.json()
       if (!r.ok) setNotice({ ok: false, text: d.error || t('edinio.error_generic') })
       // Trecerea s-a oprit înainte de capăt (magazin mare sau Edinio a cerut o pauză): restul vine la următoarele
-      else setNotice({ ok: true, text: t(d.complete === false ? 'edinio.sync_partial' : 'edinio.sync_done', { offers: t('common.offers_count', { count: Number(d.synced ?? 0) }), orders: t('common.orders_count', { count: Number(d.orders ?? 0) }) }) })
+      else setNotice({ ok: true, text: withGoogleNote(t, t(d.complete === false ? 'edinio.sync_partial' : 'edinio.sync_done', { offers: t('common.offers_count', { count: Number(d.synced ?? 0) }), orders: t('common.orders_count', { count: Number(d.orders ?? 0) }) }), d.google) })
       onChanged()
     } catch { setNotice({ ok: false, text: t('edinio.error_generic') }) }
     finally { setSyncing(false) }

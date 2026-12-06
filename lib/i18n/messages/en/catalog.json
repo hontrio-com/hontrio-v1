@@ -56,5 +56,7 @@
   "store_error": "The {{platform}} store did not respond at the last sync. We try again at every sync.",
   "store_unreachable": "Not responding",
   "reconnect": "Reconnect store",
-  "sync_partial": "So far we brought in {{offers}} and {{orders}}. The store is large, so the rest comes with the next syncs, in the background."
+  "sync_partial": "So far we brought in {{offers}} and {{orders}}. The store is large, so the rest comes with the next syncs, in the background.",
+  "sync_google_done": "We also read the product statuses from Merchant Center again.",
+  "sync_google_failed": "The product statuses from Merchant Center could not be read right now."
 }
