@@ -121,9 +121,10 @@ export async function PATCH(request: Request) {
   }
 
   // Întâi potrivirile ofertelor cu contul vechi. Dacă ștergerea nu reușește, nu se schimbă nimic și omul
-  // încearcă din nou; invers, magazinul ar trece pe contul nou cu ID-urile și etichetele celui vechi
+  // încearcă din nou; invers, magazinul ar trece pe contul nou cu ID-urile și etichetele celui vechi.
+  // Starea citită din contul vechi nu mai ține locul celei spuse de platformă (google_status_own)
   const { error: resetError } = await supabase.from('commerce_offers')
-    .update({ merchant_offer_id: null, merchant_issues: null, merchant_cogs_pushed: null, merchant_label_pushed: null }).eq('store_id', store.id)
+    .update({ merchant_offer_id: null, merchant_issues: null, merchant_cogs_pushed: null, merchant_label_pushed: null, google_status_own: false }).eq('store_id', store.id)
   if (resetError) {
     logApiError(ROUTE, 500, 'Potrivirile ofertelor cu contul Merchant vechi nu s-au putut șterge', { userId, storeId: store.id, error: resetError.message })
     return NextResponse.json({ error: t('api.save_failed') }, { status: 500 })

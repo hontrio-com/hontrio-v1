@@ -98,15 +98,66 @@ export function matchProducts(platform: string, offers: OfferRef[], products: Mc
 
 export type GoogleStatus = 'active' | 'pending' | 'disapproved'
 
-/** Starea pentru reclamele Shopping în țara campaniei, în vocabularul Hontrio (ca la Edinio). */
+type ItemIssue = NonNullable<NonNullable<McProduct['productStatus']>['itemLevelIssues']>[number]
+
+/** Problemele produsului care privesc reclamele Shopping din țara campaniei. */
+function shoppingItemIssues(p: McProduct, country: string | null): ItemIssue[] {
+  return (p.productStatus?.itemLevelIssues ?? [])
+    .filter(i => (!i.reportingContext || i.reportingContext === 'SHOPPING_ADS')
+      && (!country || !i.applicableCountries?.length || i.applicableCountries.includes(country.toUpperCase())))
+}
+
+/**
+ * O problemă pe care o închide Google singur, nu omul: prima verificare a produsului, o imagine încă necitită.
+ * Google o spune în `resolution` (pending_processing) și în codul problemei (pending_initial_policy_review_…).
+ */
+function underReview(i: ItemIssue): boolean {
+  return (i.resolution ?? '').toLowerCase() === 'pending_processing' || /(^|_)pending(_|$)/.test((i.code ?? '').toLowerCase())
+}
+
+/**
+ * Starea pentru reclamele Shopping în țara campaniei, în vocabularul Hontrio (ca la Edinio).
+ * ⚠ Se citește doar destinația Shopping din țara campaniei. Un produs respins sau încă în verificare la listările
+ * gratuite ori în altă țară apare în Merchant Center ca „limitat”, dar reclamele îl pot arăta.
+ * ⚠ Google dă și verificării neîncheiate („Pending initial review”) gravitatea DISAPPROVED. Un produs oprit numai
+ * de asemenea probleme este în verificare, nu respins.
+ */
 export function shoppingStatus(p: McProduct, country: string | null): GoogleStatus | null {
   const d = p.productStatus?.destinationStatuses?.find(s => s.reportingContext === 'SHOPPING_ADS')
   if (!d) return null
   const has = (list?: string[]) => !!list?.length && (country ? list.includes(country.toUpperCase()) : true)
-  if (has(d.disapprovedCountries)) return 'disapproved'
+  if (has(d.disapprovedCountries)) {
+    const blocking = shoppingItemIssues(p, country).filter(i => i.severity === 'DISAPPROVED')
+    return blocking.length > 0 && blocking.every(underReview) ? 'pending' : 'disapproved'
+  }
   if (has(d.approvedCountries)) return 'active'
   if (has(d.pendingCountries)) return 'pending'
   return null
+}
+
+/**
+ * Dacă starea citită de Hontrio ia locul celei spuse de platformă. Edinio își spune singur starea produselor, dar
+ * numește „respins” orice produs cu o destinație respinsă sau cu o verificare neîncheiată, oricare ar fi ea, iar
+ * campaniile au nevoie de starea reclamelor Shopping din țara lor.
+ * ⚠ Un „respins” pentru care Google nu numește nicio problemă la reclamele Shopping din țara campaniei nu îi ia
+ * locul: cele două surse se contrazic fără dovadă, iar produsul rămâne cu starea platformei. Așa, un răspuns al
+ * Google citit greșit nu poate scoate produse din campanii.
+ */
+export function replacesPlatformStatus(status: GoogleStatus | null, issues: MerchantIssue[]): boolean {
+  if (!status) return false
+  return status !== 'disapproved' || issues.some(i => i.severity === 'DISAPPROVED')
+}
+
+/**
+ * Câte zile ține starea citită de Hontrio locul celei spuse de platformă fără o nouă citire întreagă a contului
+ * Merchant Center. După ele (acces Google retras, citiri refuzate), cuvântul platformei trece din nou.
+ * ⚠ Același număr este în commerce_write_offers (migrations/055): se schimbă în amândouă.
+ */
+export const OWN_STATUS_DAYS = 3
+
+/** Ultima citire întreagă a contului este destul de nouă ca starea citită de Hontrio să mai țină. */
+export function ownStatusHolds(syncedAt: string | null, nowMs: number): boolean {
+  return !!syncedAt && nowMs - Date.parse(syncedAt) < OWN_STATUS_DAYS * 24 * 60 * 60 * 1000
 }
 
 /**
@@ -132,10 +183,8 @@ export type MerchantIssue = { code: string; severity: string; attribute: string 
 /** Problemele care opresc sau scad afișarea la Shopping (cel mult 5, cele grave primele). */
 export function shoppingIssues(p: McProduct, country: string | null): MerchantIssue[] {
   const rank: Record<string, number> = { DISAPPROVED: 0, DEMOTED: 1, NOT_IMPACTED: 2 }
-  return (p.productStatus?.itemLevelIssues ?? [])
-    .filter(i => (!i.reportingContext || i.reportingContext === 'SHOPPING_ADS')
-      && (!country || !i.applicableCountries?.length || i.applicableCountries.includes(country.toUpperCase()))
-      && i.severity !== 'NOT_IMPACTED')
+  return shoppingItemIssues(p, country)
+    .filter(i => i.severity !== 'NOT_IMPACTED')
     .sort((a, b) => (rank[a.severity ?? ''] ?? 3) - (rank[b.severity ?? ''] ?? 3))
     .slice(0, 5)
     .map(i => ({

@@ -1,7 +1,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import type { McProduct } from '@/lib/merchant/api'
-import { dominantFeed, foreignItems, freeLabelIndex, matchProducts, normalizeLink, shoppingIssues, shoppingStatus, type OfferRef } from '@/lib/merchant/match'
+import {
+  dominantFeed, foreignItems, freeLabelIndex, matchProducts, normalizeLink, ownStatusHolds, replacesPlatformStatus, shoppingIssues, shoppingStatus,
+  type OfferRef,
+} from '@/lib/merchant/match'
 import { wantedLabel } from '@/lib/merchant/sync'
 
 // Potrivirea produselor din Merchant Center cu ofertele magazinului, pe
@@ -73,6 +76,57 @@ test('starea la Shopping în țara campaniei și problemele care contează', () 
   assert.equal(shoppingStatus(p, 'MD'), 'disapproved')
   assert.equal(shoppingStatus(mc('b'), 'RO'), null)
   assert.deepEqual(shoppingIssues(p, 'RO').map(i => i.code), ['image_too_small'])
+})
+
+test('un produs „limitat” în Merchant Center rulează la reclame: alte destinații și verificarea neîncheiată nu îl fac respins', () => {
+  type Issue = NonNullable<NonNullable<McProduct['productStatus']>['itemLevelIssues']>[number]
+  const product = (shopping: { approved?: string[]; pending?: string[]; disapproved?: string[] }, issues: Issue[] = []) => mc('a', {
+    productStatus: {
+      destinationStatuses: [
+        { reportingContext: 'SHOPPING_ADS', approvedCountries: shopping.approved, pendingCountries: shopping.pending, disapprovedCountries: shopping.disapproved },
+        { reportingContext: 'FREE_LISTINGS', disapprovedCountries: ['RO'] },
+      ],
+      itemLevelIssues: issues,
+    },
+  })
+  const review = (context: string): Issue => ({ code: `pending_initial_policy_review_${context.toLowerCase()}`, severity: 'DISAPPROVED', reportingContext: context, description: 'Pending initial review', applicableCountries: ['RO'] })
+  const policy: Issue = { code: 'misrepresentation', severity: 'DISAPPROVED', resolution: 'merchant_action', reportingContext: 'SHOPPING_ADS', description: 'Misrepresentation', applicableCountries: ['RO'] }
+
+  // Aprobat la reclame, respins și în verificare la listările gratuite (ce Edinio numește „respins”)
+  const limited = product({ approved: ['RO'] }, [review('FREE_LISTINGS')])
+  assert.equal(shoppingStatus(limited, 'RO'), 'active')
+  assert.deepEqual(shoppingIssues(limited, 'RO'), [])
+
+  // Prima verificare la reclame: Google o dă cu gravitatea DISAPPROVED, dar produsul este în verificare
+  assert.equal(shoppingStatus(product({ pending: ['RO'] }, [review('SHOPPING_ADS')]), 'RO'), 'pending')
+  assert.equal(shoppingStatus(product({ disapproved: ['RO'] }, [review('SHOPPING_ADS')]), 'RO'), 'pending')
+  assert.equal(shoppingStatus(product({ disapproved: ['RO'] }, [{ code: 'image_link_pending_crawl', severity: 'DISAPPROVED', reportingContext: 'SHOPPING_ADS' }]), 'RO'), 'pending')
+  assert.equal(shoppingStatus(product({ disapproved: ['RO'] }, [{ code: 'policy_check', severity: 'DISAPPROVED', resolution: 'PENDING_PROCESSING', reportingContext: 'SHOPPING_ADS' }]), 'RO'), 'pending')
+
+  // O problemă adevărată lângă verificare, sau nicio problemă numită: respins
+  assert.equal(shoppingStatus(product({ disapproved: ['RO'] }, [review('SHOPPING_ADS'), policy]), 'RO'), 'disapproved')
+  assert.equal(shoppingStatus(product({ disapproved: ['RO'] }), 'RO'), 'disapproved')
+  // Verificarea din altă țară sau de la altă destinație nu schimbă nimic
+  assert.equal(shoppingStatus(product({ disapproved: ['RO'] }, [{ ...review('SHOPPING_ADS'), applicableCountries: ['MD'] }, review('FREE_LISTINGS')]), 'RO'), 'disapproved')
+})
+
+test('starea citită de Hontrio ia locul celei spuse de platformă doar când are un verdict', () => {
+  const blocking = [{ code: 'homepage_not_claimed', severity: 'DISAPPROVED', attribute: null, description: 'Unclaimed website', documentation: null }]
+  const demoted = [{ code: 'image_too_small', severity: 'DEMOTED', attribute: null, description: 'Image too small', documentation: null }]
+  assert.equal(replacesPlatformStatus('active', []), true)
+  assert.equal(replacesPlatformStatus('pending', blocking), true)
+  assert.equal(replacesPlatformStatus('disapproved', blocking), true, 'Google numește problema: produsul iese din campanii')
+  assert.equal(replacesPlatformStatus('disapproved', []), false, 'fără nicio problemă numită, rămâne starea platformei')
+  assert.equal(replacesPlatformStatus('disapproved', demoted), false)
+  assert.equal(replacesPlatformStatus(null, blocking), false, 'produs negăsit sau fără reclame Shopping în țara campaniei')
+
+  // Verdictul ține cât timp contul chiar se citește: 3 zile de la ultima citire întreagă
+  const now = Date.parse('2026-12-06T12:00:00Z')
+  assert.equal(ownStatusHolds('2026-12-05T23:17:00Z', now), true)
+  assert.equal(ownStatusHolds('2026-12-03T12:00:01Z', now), true)
+  assert.equal(ownStatusHolds('2026-12-03T12:00:00Z', now), false)
+  assert.equal(ownStatusHolds('2026-11-29T05:15:00Z', now), false, 'acces Google retras de o săptămână: trece cuvântul platformei')
+  assert.equal(ownStatusHolds(null, now), false, 'contul nu s-a citit niciodată întreg')
 })
 
 test('eticheta liberă pentru Hontrio și feedul dominant', () => {

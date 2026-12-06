@@ -8,7 +8,10 @@ import {
   MerchantApiError, priceOf, productInputName, searchReports, setDefaultRule,
   type DataSourceReference, type ReportRow,
 } from '@/lib/merchant/api'
-import { dominantFeed, foreignItems, freeLabelIndex, matchProducts, shoppingIssues, shoppingStatus, type OfferRef } from '@/lib/merchant/match'
+import {
+  dominantFeed, foreignItems, freeLabelIndex, matchProducts, ownStatusHolds, replacesPlatformStatus, shoppingIssues, shoppingStatus,
+  type OfferRef,
+} from '@/lib/merchant/match'
 import { PRICE_REPORT_LIMIT } from '@/lib/merchant/market'
 
 // =============================================
@@ -32,10 +35,10 @@ type StoreRow = {
   id: string; user_id: string; platform: string; store_url: string | null; currency: string | null
   country: string | null; language: string | null; platform_data: unknown
   merchant_center_id: string | null; merchant_feed_label: string | null; merchant_content_language: string | null
-  merchant_data_source: string | null; merchant_label_index: number | null
+  merchant_data_source: string | null; merchant_label_index: number | null; merchant_synced_at: string | null
 }
 
-const STORE_COLUMNS = 'id, user_id, platform, store_url, currency, country, language, platform_data, merchant_center_id, merchant_feed_label, merchant_content_language, merchant_data_source, merchant_label_index'
+const STORE_COLUMNS = 'id, user_id, platform, store_url, currency, country, language, platform_data, merchant_center_id, merchant_feed_label, merchant_content_language, merchant_data_source, merchant_label_index, merchant_synced_at'
 
 type EdinioMerchant = { google_merchant?: { cont_id?: string | null; eticheta_feed?: string | null; tara?: string | null; limba?: string | null } | null }
 
@@ -269,22 +272,32 @@ export async function syncMerchant(storeId: string, opts: { auditMerchantId?: st
     const country = (setup?.feed.country || store.country || '').toUpperCase() || null
     const matches = matchProducts(store.platform, offers, products, feedLabelForStore(store))
 
-    // 1. ID-ul din Merchant Center, problemele și (unde magazinul nu o spune) starea
-    const setStatus = store.platform !== 'edinio'
+    // 1. ID-ul din Merchant Center, problemele și starea.
+    //    Edinio își spune singur starea produselor, dar pe toate destinațiile la un loc: un produs aprobat la
+    //    reclame și încă în verificare la listările gratuite ajunge la noi „respins”. De aceea, unde Hontrio a citit
+    //    produsul și are un verdict (status_own), rămâne starea citită aici, iar sincronizarea magazinului nu o mai
+    //    schimbă decât când Edinio exclude produsul. Fără verdict, rămâne cuvântul platformei (migrations/055).
+    const tellsStatus = store.platform === 'edinio'
+    // O listă tăiată de timp își pune verdictul doar cât mai ține cel de la ultima citire întreagă. Altfel
+    // sincronizarea magazinului l-ar înlocui cu al platformei la fiecare trecere, iar starea s-ar tot schimba
+    const claims = complete || ownStatusHolds(store.merchant_synced_at, Date.now())
     // Fără lista întreagă, o ofertă negăsită poate fi doar necitită: se scriu numai cele găsite
     const rows = offers.filter(o => complete || matches.has(o.offer_id)).map(o => {
       const p = matches.get(o.offer_id)
+      const issues = p ? shoppingIssues(p, country) : null
+      const status = p ? shoppingStatus(p, country) : null
       return {
         offer_id: o.offer_id,
         merchant_offer_id: p ? p.offerId : null,
-        merchant_issues: p ? shoppingIssues(p, country) : null,
-        google_status: p ? shoppingStatus(p, country) : null,
+        merchant_issues: issues,
+        google_status: status,
+        ...(tellsStatus ? { status_own: claims && replacesPlatformStatus(status, issues ?? []) } : {}),
       }
     })
-    // Baza scrie doar ofertele la care s-a schimbat ceva și spune câte (migrations/042)
+    // Baza scrie doar ofertele la care s-a schimbat ceva și spune câte (migrations/055)
     let changed = 0
     for (let i = 0; i < rows.length; i += 1000) {
-      const { data, error } = await supabase.rpc('commerce_set_merchant_data', { p_store_id: storeId, p_rows: rows.slice(i, i + 1000), p_set_status: setStatus })
+      const { data, error } = await supabase.rpc('commerce_set_merchant_data', { p_store_id: storeId, p_rows: rows.slice(i, i + 1000), p_set_status: !tellsStatus })
       if (error) throw new Error(`commerce_set_merchant_data: ${error.message}`)
       changed += Number(data) || 0
     }
