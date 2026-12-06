@@ -5,7 +5,7 @@ import {
   dominantFeed, foreignItems, freeLabelIndex, matchProducts, normalizeLink, ownStatusHolds, replacesPlatformStatus, shoppingIssues, shoppingStatus,
   type OfferRef,
 } from '@/lib/merchant/match'
-import { afterSyncSkip, MERCHANT_MIN_GAP_MS, MERCHANT_MIN_TIME_MS, wantedLabel } from '@/lib/merchant/sync'
+import { afterSyncSkip, isStatementTimeout, MERCHANT_MIN_GAP_MS, MERCHANT_MIN_TIME_MS, MIN_WRITE_PART, wantedLabel, writeInParts } from '@/lib/merchant/sync'
 import { withGoogleNote } from '@/lib/commerce/sync-note'
 import type { TFunction } from '@/lib/i18n/translate'
 
@@ -196,4 +196,59 @@ test('mesajul sincronizării spune ce s-a întâmplat cu stările de la Google',
   assert.equal(withGoogleNote(t, 'Gata.', 'failed'), 'Gata. [catalog.sync_google_failed]')
   // o citire sărită sau tăiată de timp nu adaugă nimic (un răspuns de la codul vechi nu are câmpul)
   for (const google of ['partial', null, undefined, 'altceva']) assert.equal(withGoogleNote(t, 'Gata.', google), 'Gata.')
+})
+
+test('un lot oprit de limita de timp a bazei se împarte și se reîncearcă, fără să piardă sau să dubleze rânduri', async () => {
+  const timeout = { code: '57014', message: 'canceling statement due to statement timeout' }
+  assert.equal(isStatementTimeout(timeout), true)
+  assert.equal(isStatementTimeout({ message: 'canceling statement due to statement timeout' }), true)
+  assert.equal(isStatementTimeout({ code: '23505', message: 'duplicate key value' }), false)
+  assert.equal(isStatementTimeout(null), false)
+
+  const rows = Array.from({ length: 1234 }, (_, i) => i)
+
+  // baza încape: loturile pleacă întregi, în ordine
+  const calm: number[][] = []
+  assert.equal(await writeInParts(rows, 500, async part => { calm.push(part); return { data: part.length, error: null } }, 'scriere'), 1234)
+  assert.deepEqual(calm.map(p => p.length), [500, 500, 234])
+  assert.deepEqual(calm.flat(), rows)
+
+  // baza duce doar 150 de rânduri într-o interogare: loturile se împart până încap
+  const written: number[][] = []
+  let refused = 0
+  const tight = async (part: number[]) => {
+    if (part.length > 150) { refused++; return { data: null, error: timeout } }
+    written.push(part)
+    return { data: part.length, error: null }
+  }
+  assert.equal(await writeInParts(rows, 500, tight, 'scriere'), 1234)
+  assert.ok(refused > 0)
+  assert.ok(written.every(p => p.length <= 150))
+  // fiecare rând s-a scris o singură dată, în ordinea lui
+  assert.deepEqual(written.flat(), rows)
+
+  // un singur lot greu (o oprire trecătoare a bazei): doar el se reia
+  let once = true
+  const hiccup: number[][] = []
+  assert.equal(await writeInParts(rows, 500, async part => {
+    if (once && part[0] === 500) { once = false; return { data: null, error: timeout } }
+    hiccup.push(part)
+    return { data: part.length, error: null }
+  }, 'scriere'), 1234)
+  assert.deepEqual(hiccup.map(p => p.length), [500, 250, 250, 234])
+  assert.deepEqual(hiccup.flat(), rows)
+
+  // altă eroare nu se reîncearcă
+  let calls = 0
+  await assert.rejects(writeInParts(rows, 500, async () => { calls++; return { data: null, error: { code: '42703', message: 'column does not exist' } } }, 'scriere'), /scriere: column does not exist/)
+  assert.equal(calls, 1)
+
+  // baza nu duce nici lotul cel mai mic: eroarea urcă, nu se învârte la nesfârșit
+  const sizes: number[] = []
+  await assert.rejects(writeInParts(rows, 500, async part => { sizes.push(part.length); return { data: null, error: timeout } }, 'scriere'), /scriere: canceling statement/)
+  assert.equal(sizes.at(-1)! <= MIN_WRITE_PART, true)
+  assert.ok(sizes.length < 10)
+
+  // nimic de scris
+  assert.equal(await writeInParts([], 500, async () => { throw new Error('nu se cheamă') }, 'scriere'), 0)
 })

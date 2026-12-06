@@ -233,6 +233,47 @@ export function wantedLabel(labels: MerchantLabels, labelIndex: number | null, o
   return labels && labelIndex !== null ? labels.get(offerId) ?? null : null
 }
 
+/** Câte oferte se scriu într-o interogare (ca la scrierea ofertelor, lib/commerce/write.ts). */
+export const MERCHANT_WRITE_CHUNK = 500
+
+/** Un lot atât de mic nu se mai împarte: dacă nici el nu încape în timp, eroarea urcă. */
+export const MIN_WRITE_PART = 25
+
+/** Baza a oprit interogarea pentru că a depășit timpul îngăduit (8 secunde prin API). */
+export function isStatementTimeout(error: { code?: string; message?: string } | null | undefined): boolean {
+  return !!error && (error.code === '57014' || /statement timeout/i.test(error.message ?? ''))
+}
+
+/**
+ * Scrie rândurile în loturi și adună câte spune baza că a schimbat. Un lot oprit de limita de timp a unei
+ * interogări se împarte în două și se reîncearcă: scrierea unui lot este atomică, deci nu rămâne nimic pe
+ * jumătate, iar jumătățile încap în timp.
+ * ⚠ Prima citire de după o schimbare de regulă rescrie aproape toate ofertele (starea citită de Hontrio la
+ * magazinele Edinio, migrations/055). La un magazin cu 44.000 de oferte, un lot de 1.000 a depășit cele
+ * 8 secunde, iar trecerea s-a oprit după 35.000 de oferte (6 decembrie 2026).
+ */
+export async function writeInParts<T>(
+  rows: T[], size: number,
+  write: (part: T[]) => PromiseLike<{ data: unknown; error: { code?: string; message: string } | null }>,
+  what: string,
+): Promise<number> {
+  const queue: T[][] = []
+  for (let i = 0; i < rows.length; i += size) queue.push(rows.slice(i, i + size))
+  let changed = 0
+  while (queue.length) {
+    const part = queue.shift()!
+    const { data, error } = await write(part)
+    if (!error) {
+      changed += Number(data) || 0
+      continue
+    }
+    if (!isStatementTimeout(error) || part.length <= MIN_WRITE_PART) throw new Error(`${what}: ${error.message}`)
+    const half = Math.ceil(part.length / 2)
+    queue.unshift(part.slice(0, half), part.slice(half))
+  }
+  return changed
+}
+
 /** Pauza dintre două citiri ale aceluiași cont pornite de om (cardul Merchant Center, „Sincronizează acum”). */
 export const MERCHANT_MIN_GAP_MS = 60_000
 
@@ -314,12 +355,9 @@ export async function syncMerchant(storeId: string, opts: { auditMerchantId?: st
       }
     })
     // Baza scrie doar ofertele la care s-a schimbat ceva și spune câte (migrations/055)
-    let changed = 0
-    for (let i = 0; i < rows.length; i += 1000) {
-      const { data, error } = await supabase.rpc('commerce_set_merchant_data', { p_store_id: storeId, p_rows: rows.slice(i, i + 1000), p_set_status: !tellsStatus })
-      if (error) throw new Error(`commerce_set_merchant_data: ${error.message}`)
-      changed += Number(data) || 0
-    }
+    const changed = await writeInParts(rows, MERCHANT_WRITE_CHUNK,
+      part => supabase.rpc('commerce_set_merchant_data', { p_store_id: storeId, p_rows: part, p_set_status: !tellsStatus }),
+      'commerce_set_merchant_data')
 
     const matched = [...matches.values()]
     const feed = dominantFeed(matched)
