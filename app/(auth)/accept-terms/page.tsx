@@ -26,7 +26,7 @@ import { Consent, LegalText } from '../_components/legal'
  */
 const CHANGES = [
   { version: '2026-11-22', keys: ['auth.terms_update_gomag', 'auth.terms_update_support'] },
-  { version: '2026-12-05', keys: ['auth.terms_update_edinio'] },
+  { version: '2026-12-06', keys: ['auth.terms_update_link', 'auth.terms_update_edinio'] },
 ] as const
 
 export default function AcceptTermsPage() {

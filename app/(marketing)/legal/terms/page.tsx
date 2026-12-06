@@ -54,7 +54,8 @@ const RO: LegalDoc = {
             'crearea, modificarea, punerea pe pauză, repornirea și încheierea campaniilor Hontrio, cu bugetul, țara, limba, lista de produse și cuvintele negative ale acestora;',
             'mutarea unei campanii Shopping pe Performance Max, după regulile de la articolul 6;',
             'crearea în Merchant Center a sursei de date suplimentare „Hontrio”, legarea ei de sursele tale de produse și scrierea unei etichete (custom label) pe produsele scoase din campanii;',
-            'numai dacă alegi asta la lansare: punerea pe pauză a campaniilor tale existente care vând aceleași produse și completarea, pe campaniile tale existente, a declarației privind publicitatea politică în UE, cerute de Google.',
+            'numai dacă alegi asta la lansare: punerea pe pauză a campaniilor tale existente care vând aceleași produse și completarea, pe campaniile tale existente, a declarației privind publicitatea politică în UE, cerute de Google;',
+            'numai când apeși butonul „Leagă conturile”: legarea contului tău Merchant Center de contul Google Ads ales pentru magazin, adică trimiterea cererii de legare și aprobarea ei în cele două conturi, ca reclamele să poată folosi produsele tale.',
           ]} />
         </Clause>
         <Clause n="4.2"><P>Campaniile Hontrio le declarăm la Google ca nefiind publicitate politică în UE. Confirmi că produsele și reclamele tale nu sunt publicitate politică; dacă ar putea fi, nu folosi Hontrio pentru ele. Tot tu răspunzi de corectitudinea declarației pe care o confirmi pentru campaniile tale existente.</P></Clause>
@@ -291,7 +292,8 @@ const EN: LegalDoc = {
             'create, change, pause, resume and end Hontrio campaigns, with their budget, country, language, product list and negative keywords;',
             'move a Shopping campaign to Performance Max, under the rules in article 6;',
             'create the “Hontrio” supplemental data source in Merchant Center, link it to your product sources and write a label (custom label) on the products taken out of campaigns;',
-            'only if you choose to at launch: pause your existing campaigns that sell the same products and fill in, on your existing campaigns, the EU political advertising declaration required by Google.',
+            'only if you choose to at launch: pause your existing campaigns that sell the same products and fill in, on your existing campaigns, the EU political advertising declaration required by Google;',
+            'only when you press the “Link the accounts” button: link your Merchant Center account to the Google Ads account chosen for the store, that is, send the link request and approve it in the two accounts, so the ads can use your products.',
           ]} />
         </Clause>
         <Clause n="4.2"><P>We declare Hontrio campaigns to Google as not being EU political advertising. You confirm that your products and ads are not political advertising; if they could be, do not use Hontrio for them. You are also responsible for the accuracy of the declaration you confirm for your existing campaigns.</P></Clause>

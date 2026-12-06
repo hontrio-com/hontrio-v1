@@ -17,7 +17,7 @@ import { isHontrioUtm } from '@/lib/commerce/attribution'
 //
 // La magazinele Edinio se numără orice comandă venită dintr-o campanie Hontrio,
 // din clipa în care este plasată și oricare i-ar fi starea (`OrderRule`, art.
-// 9.2, Termenii din 2026-12-05). La celelalte, doar cele plătite sau livrate.
+// 9.2, Termenii din 2026-12-06). La celelalte, doar cele plătite sau livrate.
 //
 // Gomag nu dă sursa comenzii (lib/commerce/attribution.ts): acolo se numără
 // conversiile Google Ads ale campaniilor Hontrio, pe zile, înmulțite cu partea
