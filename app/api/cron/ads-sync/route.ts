@@ -17,21 +17,22 @@ import { cronHealth } from '@/lib/admin/cron-health'
 // următoare, primul la rând.
 // Câteva magazine trec deodată: o trecere mai mult așteaptă Google decât
 // lucrează, deci timpul funcției se folosește de câteva ori mai bine.
-// În timpul rămas, magazinele cu campanii pornite ale oamenilor care folosesc
-// Hontrio acum primesc cifrele de azi (pe campanie și pe produs, două cereri la
-// Google pe magazin), ca paginile să nu aștepte trecerea zilnică. Cine nu se
-// uită nu are nevoie de ele din oră în oră: oprirea de siguranță judecă oricum
-// doar zilele încheiate, din trecerea zilnică.
+// În timpul rămas, toate magazinele cu campanii pornite primesc cifrele de azi
+// (pe campanie și pe produs, două cereri la Google pe magazin), ca paginile să
+// nu aștepte trecerea zilnică, oricine s-ar uita la ele: proprietarul, după o
+// pauză oricât de lungă, sau echipa, prin „Conectare” (care nu scrie
+// users.last_seen_at). Oprirea de siguranță judecă oricum doar zilele încheiate.
+// Cu accesul Basic la Google Ads API (15.000 de operații pe zi), cele 48 de
+// cereri pe zi ale unui magazin, plus trecerea zilnică, ajung pentru aproximativ
+// 200 de magazine cu campanii pornite; peste atât trebuie cerut accesul Standard.
 // =============================================
 
 export const maxDuration = 300
 
 const DUE_MS = 20 * 60 * 60 * 1000
 const START_MARGIN_MS = 60_000
-// Câte magazine trec deodată prin pilot
+// Câte magazine trec deodată prin pilot (și prin cifrele de azi)
 const CONCURRENCY = 3
-// Omul „folosește Hontrio acum”: users.last_seen_at se scrie cel mult o dată pe oră
-const ACTIVE_OWNER_MS = 2 * 60 * 60 * 1000
 
 export async function GET(request: Request) {
   const cronSecret = process.env.CRON_SECRET
@@ -101,34 +102,30 @@ export async function GET(request: Request) {
     n => n === 'error' || n.startsWith('error ') || n === 'google_error' || n === 'plan_read',
     n => n === 'skipped_time' || n === 'locked')
 
-  // Cifrele de azi: și pentru magazinele trecute acum (trecerea zilnică citește doar până ieri), cele necitite
-  // de cel mai mult timp primele; doar pentru oamenii care folosesc Hontrio acum
+  // Cifrele de azi, la toate magazinele cu campanii pornite: și la cele trecute acum (trecerea zilnică citește
+  // doar până ieri), cele necitite de cel mai mult timp primele, câteva deodată, cât mai e timp
   const today: Record<string, string> = {}
-  const { data: active, error: activeError } = await supabase.from('users').select('id')
-    .in('id', users).gte('last_seen_at', new Date(Date.now() - ACTIVE_OWNER_MS).toISOString())
-  if (activeError) logError('/api/cron/ads-sync', 'Nu am putut citi cine folosește Hontrio acum', { error: activeError.message })
-  const activeUsers = (active ?? []).map(u => u.id as string)
-  if (!activeUsers.length) {
-    await beat('ads-sync', startedAt, health().ok, health().summary)
-    return NextResponse.json({ stores: (stores ?? []).length, results, today })
-  }
   const { data: live, error: liveError } = await supabase.from('stores')
     .select('id, ad_campaigns!inner(id)')
-    .in('user_id', activeUsers)
+    .in('user_id', users)
     .eq('ad_campaigns.status', 'active')
     .not('ad_campaigns.google_campaign_id', 'is', null)
     .order('ads_today_at', { ascending: true, nullsFirst: true })
     .limit(200)
   if (liveError) logError('/api/cron/ads-sync', 'Nu am putut citi magazinele cu campanii pornite', { error: liveError.message })
-  for (const s of live ?? []) {
-    if (Date.now() > deadline) { today[s.id] = 'skipped_time'; continue }
-    try {
-      today[s.id] = await refreshToday(s.id)
-    } catch (err) {
-      logError('/api/cron/ads-sync', 'Cifrele de azi nu s-au putut citi', { storeId: s.id, error: err instanceof Error ? err.message : String(err) })
-      today[s.id] = 'error'
+  const liveQueue = [...(live ?? [])]
+  const todayWorker = async () => {
+    for (let s = liveQueue.shift(); s; s = liveQueue.shift()) {
+      if (Date.now() > deadline) { today[s.id] = 'skipped_time'; continue }
+      try {
+        today[s.id] = await refreshToday(s.id)
+      } catch (err) {
+        logError('/api/cron/ads-sync', 'Cifrele de azi nu s-au putut citi', { storeId: s.id, error: err instanceof Error ? err.message : String(err) })
+        today[s.id] = 'error'
+      }
     }
   }
+  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, liveQueue.length) }, todayWorker))
   await beat('ads-sync', startedAt, health().ok, health().summary)
   return NextResponse.json({ stores: (stores ?? []).length, results, today })
 }
