@@ -485,7 +485,6 @@ function Summary({ preview: p, name, f, showNotes, className }: { preview: Group
   const rows = [
     { label: t('campaigns.g_stat_conversions'), value: f.num.format(p.conversions30) },
     { label: t(p.economics.aov_basis === 'prices' ? 'campaigns.econ_aov_prices' : 'campaigns.econ_aov'), value: p.economics.aov !== null ? f.money.format(p.economics.aov) : '—' },
-    ...(p.type === 'shopping' ? [{ label: t('campaigns.g_stat_cpc'), value: p.cpc_ceiling !== null ? f.money2.format(p.cpc_ceiling) : '—' }] : []),
     { label: t('campaigns.g_stat_budget'), value: p.budget.daily !== null ? f.money.format(p.budget.daily) : '—' },
   ]
   return (
@@ -810,13 +809,7 @@ function ReviewStep({ plan, preview: p, name, account, audit, live, overlap, set
       value: t(p.type === 'shopping' ? 'campaigns.type_shopping' : 'campaigns.type_pmax'),
       hint: g.campaign_type === 'auto' ? t(p.type === 'shopping' ? 'campaigns.g_type_auto_shopping' : 'campaigns.g_type_auto_pmax', { conversions: f.num.format(p.conversions30) }) : undefined,
     },
-    p.type === 'shopping' ? {
-      label: t('campaigns.row_bidding'),
-      value: p.cpc_ceiling !== null ? t('campaigns.bidding_clicks', { cpc: f.money2.format(p.cpc_ceiling) }) : t('campaigns.bidding_clicks_no_cap'),
-      hint: p.cpc_ceiling !== null && p.economics.aov !== null
-        ? `${t(p.economics.aov_basis === 'prices' ? 'campaigns.bidding_clicks_hint_prices' : 'campaigns.bidding_clicks_hint', { aov: f.money.format(p.economics.aov) })}${p.cpc_ceiling_low ? ` ${t('campaigns.bidding_cpc_low')}` : ''}`
-        : undefined,
-    } : {
+    {
       label: t('campaigns.row_bidding'),
       value: t('campaigns.bidding_value'),
       hint: t('campaigns.bidding_value_hint'),

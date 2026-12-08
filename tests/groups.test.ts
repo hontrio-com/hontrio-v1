@@ -115,22 +115,21 @@ test('grupa: comanda medie a produselor ei dă plafonul, oprirea și bugetul; Sh
   // 9 + 8 comenzi din Google în 30 de zile: destule pentru Performance Max
   assert.equal(p.conversions30, 17)
   assert.equal(p.auto_type, 'performance_max')
-  assert.equal(p.cpc_ceiling, null)
   // 2.600 în 35 de comenzi, cu TVA și transport ca la magazin (9.000 / 7.200): 92,86
   assert.equal(p.economics.aov, 92.86)
   assert.equal(p.economics.aov_basis, 'orders')
   assert.equal(p.budget.suggested, 19)
-  // Lustrele, cu 2: Shopping standard cu „Maximizează clicurile"
+  // Lustrele, cu 2: Shopping standard, licitând tot pe valoarea vânzărilor
   const small = group('lustre', { categories: ['Lustre'] })
   const s = buildGroupPlan(small, { plan, assigned: assignGroups(groupOffers, [small]), otherConversions: 0, otherBudgets: 0, today: TODAY })
   assert.equal(s.conversions30, 2)
   assert.equal(s.type, 'shopping')
   assert.equal(s.stage, 'starter')
   // Doar 9 comenzi (sub 10): comanda medie se estimează după prețuri, (500 + 300) / 2 × 1,25 = 500;
-  // plafon 1%, oprire la 1× / 3×, buget o cincime
+  // oprire la 1× / 3×, buget o cincime
   assert.equal(s.economics.aov, 500)
   assert.equal(s.economics.aov_basis, 'prices')
-  assert.equal(s.cpc_ceiling, 5)
+  assert.equal('cpc_ceiling' in s, false)
   assert.deepEqual(s.loss_limit, { no_conversions: 500, low_roas: 1500 })
   assert.deepEqual(s.budget, { suggested: 100, chosen: null, daily: 100 })
   assert.deepEqual(s.blockers, [])
@@ -141,7 +140,6 @@ test('grupa: Performance Max ales de om, cu puține conversii, are avertisment',
   const g = group('lustre', { categories: ['Lustre'] }, { campaign_type: 'performance_max' })
   const p = buildGroupPlan(g, { plan, assigned: assignGroups(groupOffers, [g]), otherConversions: 0, otherBudgets: 0, today: TODAY })
   assert.equal(p.type, 'performance_max')
-  assert.equal(p.cpc_ceiling, null)
   assert.ok(p.warnings.some(w => w.id === 'pmax_low_data'))
 })
 

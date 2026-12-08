@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { toMicros, idFromResourceName } from '@/lib/google/ads'
 import {
-  addNegativesOps, buildLaunchOperations, budgetOp, cleanKeyword, endDateOp, endOfDay, euDeclarationOps, listingBidMicros, pmaxListingOps, removeNodesOps, shoppingListingOps, startOfDay,
+  addNegativesOps, buildLaunchOperations, budgetOp, cleanKeyword, endDateOp, endOfDay, euDeclarationOps, listingBidMicros, pmaxListingOps, removeNodesOps, shoppingListingOps, startOfDay, valueBiddingOp,
   FINAL_URL_SUFFIX, type GrowthSpec, type StarterSpec,
 } from '@/lib/google/operations'
 
@@ -27,7 +27,7 @@ const growth: GrowthSpec = {
   goals: [{ category: 'PURCHASE', origin: 'WEBSITE' }, { category: 'ADD_TO_CART', origin: 'WEBSITE' }],
 }
 
-const starter: StarterSpec = { ...common, kind: 'shopping', cpcCeiling: 0.79, campaignPriority: 1, listing: { kind: 'all' } }
+const starter: StarterSpec = { ...common, kind: 'shopping', campaignPriority: 1, listing: { kind: 'all' } }
 
 const key = (op: Record<string, unknown>) => Object.keys(op)[0]
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -130,8 +130,9 @@ test('Shopping standard: „Maximizează clicurile" cu plafon, grupul fără ofe
   const c = body(ops[1]).create
   assert.equal(c.advertisingChannelType, 'SHOPPING')
   assert.deepEqual(c.shoppingSetting, { merchantId: '555', feedLabel: 'RO', campaignPriority: 1 })
-  // Plafonul pe click, în micros, multiplu de unitatea facturabilă
-  assert.deepEqual(c.targetSpend, { cpcBidCeilingMicros: '790000' })
+  // Licitarea pe vânzări, fără ROAS țintă și fără plafon pe click (08.12.2026)
+  assert.deepEqual(c.maximizeConversionValue, {})
+  assert.equal(c.targetSpend, undefined)
   assert.equal(c.manualCpc, undefined)
   assert.deepEqual(c.networkSettings, { targetGoogleSearch: true, targetSearchNetwork: false, targetContentNetwork: false })
   assert.equal(c.containsEuPoliticalAdvertising, 'DOES_NOT_CONTAIN_EU_POLITICAL_ADVERTISING')
@@ -150,8 +151,8 @@ test('Shopping standard: „Maximizează clicurile" cu plafon, grupul fără ofe
   assert.equal(excluded.cpcBidMicros, undefined, 'un nod negativ n-are ofertă')
   assert.equal(excluded.listingGroup.parentAdGroupCriterion, root.resourceName)
   assert.equal(rest.negative, undefined)
-  // Google cere oferta pe unitățile incluse (fieldError.REQUIRED la primul client): plafonul campaniei
-  assert.equal(rest.cpcBidMicros, '790000')
+  // Google cere oferta pe unitățile incluse (fieldError.REQUIRED la primul client): o unitate din monedă
+  assert.equal(rest.cpcBidMicros, '1000000')
   assert.deepEqual(rest.listingGroup.caseValue, { productItemId: {} })
 })
 
@@ -169,11 +170,16 @@ test('oferta pe nod: plafonul, multiplu de unitatea facturabilă; fără plafon,
   assert.equal(listingBidMicros(null), '1000000')
 })
 
-test('Shopping fără plafon: „Maximizează clicurile" simplu', () => {
-  const ops = buildLaunchOperations({ ...starter, cpcCeiling: null })
-  assert.deepEqual(body(ops[1]).create.targetSpend, {})
-  // Unitatea arborelui primește totuși o ofertă, cum cere Google
+test('Shopping: unitatea arborelui primește o ofertă, cum cere Google, deși licitarea pe valoare n-o folosește', () => {
+  const ops = buildLaunchOperations(starter)
+  assert.deepEqual(body(ops[1]).create.maximizeConversionValue, {})
   assert.equal(ops.map(o => body(o).create).find(c => c?.listingGroup?.type === 'UNIT')?.cpcBidMicros, '1000000')
+})
+
+test('trecerea pe vânzări: „Maximizează valoarea conversiilor" fără ROAS țintă, cu masca pe câmpul ROAS-ului', () => {
+  assert.deepEqual(valueBiddingOp('1', '9'), {
+    campaignOperation: { update: { resourceName: 'customers/1/campaigns/9', maximizeConversionValue: {} }, updateMask: 'maximizeConversionValue.targetRoas' },
+  })
 })
 
 test('modificările de după lansare: măștile câmpurilor în camelCase', () => {

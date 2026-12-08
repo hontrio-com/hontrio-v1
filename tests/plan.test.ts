@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { brandTerms, buildPlan, cpcCeilingOf, lossLimitOf, MIN_AOV_ORDERS, niceBudget, planForPage, reasonCounts, startBudget, type PlanInput } from '@/lib/campaigns/plan'
+import { brandTerms, buildPlan, lossLimitOf, MIN_AOV_ORDERS, niceBudget, planForPage, reasonCounts, startBudget, type PlanInput } from '@/lib/campaigns/plan'
 import { evaluateAudit } from '@/lib/google/audit'
 import { MAX_LISTING_ITEMS } from '@/lib/google/operations'
 import { auditRaw, offer, setup } from './fixtures'
@@ -37,16 +37,15 @@ function input(over: Partial<PlanInput> = {}): PlanInput {
   }
 }
 
-test('pornire: Shopping standard, plafon de 1% din comanda medie, oprire de siguranță în comenzi medii', () => {
+test('pornire: Shopping standard, fără plafon pe click, oprire de siguranță în comenzi medii', () => {
   const p = buildPlan(input())
   assert.equal(p.stage.id, 'starter')
   assert.equal(p.stage.basis, 'google_ads')
   assert.equal(p.structure.type, 'shopping')
   assert.equal(p.economics.aov, 300)
   assert.equal(p.economics.aov_basis, 'orders')
-  // 300 × 1% = 3: la o vânzare din 100 de clicuri, vânzarea își acoperă reclama
-  assert.equal(p.structure.cpc_ceiling, 3)
-  assert.equal(p.structure.cpc_ceiling_low, false)
+  // Licitează pe valoarea vânzărilor (08.12.2026): planul nu mai are plafon pe click
+  assert.equal('cpc_ceiling' in p.structure, false)
   // O comandă medie fără nicio vânzare / trei comenzi medii cu vânzări sub cost
   assert.deepEqual(p.structure.loss_limit, { no_conversions: 300, low_roas: 900 })
   assert.equal(p.structure.merchant_id, '555')
@@ -64,7 +63,6 @@ test('creștere: Performance Max fără țintă, iar bugetul propus e cât chelt
   const p = buildPlan(input({ audit: growthAudit }))
   assert.equal(p.stage.id, 'growth')
   assert.equal(p.structure.type, 'performance_max')
-  assert.equal(p.structure.cpc_ceiling, null)
   // 105 lei în 30 de zile pe PMax → ~3,5 pe zi
   assert.deepEqual(p.budget, { suggested: 4, basis: 'history', chosen: null, daily: 4 })
   // ROAS-ul contului, doar ca informație: 540 ÷ 105
@@ -84,19 +82,17 @@ test('fără costuri nu se blochează nimic; fără comenzi, comanda medie vine 
   // Prețul mediu al produselor care pot rula (a și b, 100 fiecare)
   assert.equal(p.economics.aov, 100)
   assert.equal(p.economics.aov_basis, 'prices')
-  assert.equal(p.structure.cpc_ceiling, 1)
   assert.deepEqual(p.structure.loss_limit, { no_conversions: 100, low_roas: 300 })
   assert.equal(p.budget.suggested, 20)
 })
 
-test('câteva comenzi pe site nu spun comanda medie: una mare, neplătită, nu umflă plafonul, oprirea și bugetul', () => {
+test('câteva comenzi pe site nu spun comanda medie: una mare, neplătită, nu umflă oprirea și bugetul', () => {
   // Ca la primul client: o singură comandă de pe site în 90 de zile, de 2.043,80 lei, încă neplătită
   const one = buildPlan(input({ orders90: { orders: 1, total: 2043.8, items: 1700, discount: 0, tax: 354.71 } }))
   assert.equal(one.economics.aov, 100)
   assert.equal(one.economics.aov_basis, 'prices')
   // Nici raportul total / produse dintr-o singură comandă nu se folosește
   assert.equal(one.economics.value_ratio, 1)
-  assert.equal(one.structure.cpc_ceiling, 1)
   assert.deepEqual(one.structure.loss_limit, { no_conversions: 100, low_roas: 300 })
   assert.equal(one.budget.suggested, 20)
   // De la MIN_AOV_ORDERS comenzi, comanda medie vine din ele
@@ -245,15 +241,13 @@ test('prea multe excluderi pentru lista din PMax: eticheta Hontrio sau pas de f�
   assert.equal(buildPlan(input({ offers: [offer('a'), ...offers] })).exclusions.mode, 'items')
 })
 
-test('Performance Max ales de om: de la lansare, fără plafon pe click, cu limitele PMax la excluderi', () => {
+test('Performance Max ales de om: de la lansare, cu limitele PMax la excluderi', () => {
   const settings = { daily_budget: null, mode: 'approve' as const, max_daily_budget: null, campaign_type: 'performance_max' as const }
   const p = buildPlan(input({ settings }))
   // Treapta rămâne a contului (sub 15 cumpărări); tipul e alegerea omului
   assert.equal(p.stage.id, 'starter')
   assert.equal(p.structure.type, 'performance_max')
   assert.equal(p.settings.campaign_type, 'performance_max')
-  assert.equal(p.structure.cpc_ceiling, null)
-  assert.equal(p.structure.cpc_ceiling_low, false)
   // Oprirea de siguranță rămâne
   assert.deepEqual(p.structure.loss_limit, { no_conversions: 300, low_roas: 900 })
   // Lista din PMax ține cel mult 1.000 de produse: peste ele, eticheta Hontrio sau pas de făcut, chiar și la pornire
@@ -307,12 +301,7 @@ test('numele magazinului devine negativ doar când contul are o campanie Search'
   assert.deepEqual(brandTerms('MH Tools', 'https://mhtools.ro'), ['mh tools', 'mhtools'])
 })
 
-test('unitățile din comanda medie: plafonul pe click, oprirea, bugetul de start', () => {
-  assert.equal(cpcCeilingOf(250), 2.5)
-  // Sub 5 bani pe click, campania abia ar primi trafic
-  assert.equal(cpcCeilingOf(4), 0.04)
-  assert.equal(buildPlan(input({ orders90: { orders: 10, total: 40, items: 40, discount: 0, tax: 0 } })).structure.cpc_ceiling_low, true)
-  assert.equal(cpcCeilingOf(null), null)
+test('unitățile din comanda medie: oprirea, bugetul de start', () => {
   assert.deepEqual(lossLimitOf(250), { no_conversions: 250, low_roas: 750 })
   assert.equal(lossLimitOf(0), null)
   assert.equal(startBudget(250), 50)

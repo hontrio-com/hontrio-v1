@@ -8,14 +8,14 @@ import type { MarketPrices } from '@/lib/merchant/market'
 // =============================================
 // Planul de campanie — ce va crea Hontrio în contul Google Ads al omului,
 // socotit din datele magazinului și din auditul contului: treapta (pornire
-// sau creștere), ce produse intră, bugetul, plafonul pe click și oprirea de
-// siguranță. Funcție pură, ca motorul de recomandări. Vezi
-// docs/campanii/SPECIFICATIE.md §2–§5.
+// sau creștere), ce produse intră, bugetul și oprirea de siguranță. Amândouă
+// treptele licitează pe valoarea vânzărilor. Funcție pură, ca motorul de
+// recomandări. Vezi docs/campanii/SPECIFICATIE.md §2–§5.
 //
 // Hontrio nu cere și nu folosește costurile produselor. Fără marjă, singura
 // pierdere sigură e o reclamă care a costat mai mult decât au adus vânzările
-// ei (ROAS sub 1): de la ea pornesc plafonul pe click și oprirea de siguranță,
-// măsurate în comenzi medii.
+// ei (ROAS sub 1): de la ea pornește oprirea de siguranță, măsurată în comenzi
+// medii.
 //
 // O singură campanie pe tot catalogul eligibil: cu puține conversii, o
 // campanie învață mai repede decât mai multe mici. Grupele făcute de om
@@ -34,25 +34,21 @@ export type MainType = 'auto' | 'performance_max'
 export const MODES: Mode[] = ['approve', 'auto']
 export const MAIN_TYPES: MainType[] = ['auto', 'performance_max']
 
-/** Minimul Google pentru licitarea pe valoare la Shopping: 15 conversii în ultimele 30 de zile. */
-export const GROWTH_MIN_CONVERSIONS = 15
 /**
- * Plafonul pe click la pornire, ca parte din comanda medie: la o vânzare din
- * 100 de clicuri, vânzarea își acoperă reclama.
+ * De la câte conversii în ultimele 30 de zile trece pilotul pe Performance Max (§2). Shopping standard licitează pe
+ * valoarea vânzărilor de la lansare, fără ROAS țintă; Performance Max învață mult mai bine cu istoric.
  */
-export const CPC_CEILING_SHARE = 0.01
+export const GROWTH_MIN_CONVERSIONS = 15
 /** Oprirea de siguranță, în comenzi medii cheltuite: fără nicio vânzare / cu vânzări sub costul reclamei. */
 export const LOSS_NO_CONVERSIONS = 1
 export const LOSS_LOW_ROAS = 3
-/** Sub plafonul ăsta (în moneda contului) campania de pornire va avea foarte puțin trafic. */
-export const LOW_CPC = 0.05
 export const DAYS_PER_MONTH = 30.4
 /** Bugetul propus când contul n-are încă Shopping: o parte din comanda medie, pe zi. */
 export const START_BUDGET_SHARE = 0.2
 /**
  * De la câte comenzi de pe site în 90 de zile spun ele comanda medie. Sub atât, o singură
- * comandă mare (sau una încă neplătită) ar ridica de zeci de ori plafonul pe click, oprirea
- * de siguranță și bugetul propus, așa că se estimează după prețurile produselor.
+ * comandă mare (sau una încă neplătită) ar ridica de zeci de ori oprirea de siguranță și
+ * bugetul propus, așa că se estimează după prețurile produselor.
  */
 export const MIN_AOV_ORDERS = 10
 export type AovBasis = 'orders' | 'prices'
@@ -175,7 +171,8 @@ export type Plan = {
    */
   blockers: { id: BlockerId; href: string; external: boolean; variant?: string; params?: Record<string, string | number> }[]
   /**
-   * Pornire = Shopping standard cu „Maximizează clicurile"; creștere = Performance Max doar pe feed. Treapta spune
+   * Pornire = Shopping standard; creștere = Performance Max doar pe feed; amândouă cu „Maximizează valoarea
+   * conversiilor", fără ROAS țintă. Treapta spune
    * cât știe contul; tipul campaniei (`structure.type`) o urmează, afară de cazul în care omul a ales Performance Max.
    */
   stage: { id: Stage; conversions30: number; basis: 'google_ads' | 'store' }
@@ -189,9 +186,6 @@ export type Plan = {
   }
   structure: {
     type: 'shopping' | 'performance_max'
-    /** Plafonul pe click al campaniei de pornire: 1% din comanda medie. */
-    cpc_ceiling: number | null
-    cpc_ceiling_low: boolean
     /** Cheltuiala la care pilotul oprește campania: fără nicio vânzare / cu vânzări sub costul reclamei. */
     loss_limit: { no_conversions: number; low_roas: number } | null
     merchant_id: string | null
@@ -260,11 +254,6 @@ export function niceBudget(n: number): number {
 /** Bugetul propus pentru o comandă medie dată, când contul n-are încă Shopping. */
 export function startBudget(aov: number | null): number | null {
   return aov !== null && aov > 0 ? niceBudget(aov * START_BUDGET_SHARE) : null
-}
-
-/** Plafonul pe click pentru o comandă medie dată (în moneda contului, două zecimale). */
-export function cpcCeilingOf(aov: number | null): number | null {
-  return aov !== null && aov > 0 ? Math.max(0.01, Math.floor(aov * CPC_CEILING_SHARE * 100) / 100) : null
 }
 
 /** Cheltuiala la care se oprește o campanie, pentru o comandă medie dată. */
@@ -403,8 +392,6 @@ export function buildPlan(input: PlanInput): Plan {
   const chosen = input.settings.daily_budget
   const daily = chosen ?? suggested
 
-  const cpcCeiling = type === 'shopping' ? cpcCeilingOf(aov) : null
-
   // ── Excluderile din campanie, după ID-ul din Merchant Center ─────────────
   const excludedOffers = offers.filter(o => o.reason !== null && CAMPAIGN_EXCLUSIONS.includes(o.reason))
   // Și produsele din Merchant Center care nu sunt ale magazinului: altfel campania le-ar promova
@@ -479,8 +466,6 @@ export function buildPlan(input: PlanInput): Plan {
     },
     structure: {
       type,
-      cpc_ceiling: cpcCeiling,
-      cpc_ceiling_low: cpcCeiling !== null && cpcCeiling < LOW_CPC,
       loss_limit: lossLimitOf(aov),
       merchant_id: merchantId,
       feed_label: input.merchant.feed_label,

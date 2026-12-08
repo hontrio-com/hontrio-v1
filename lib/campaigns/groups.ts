@@ -1,6 +1,6 @@
 import { MAX_LISTING_ITEMS } from '@/lib/google/operations'
 import {
-  GROWTH_MIN_CONVERSIONS, LOW_CPC, MIN_AOV_ORDERS, cpcCeilingOf, lossLimitOf, startBudget,
+  GROWTH_MIN_CONVERSIONS, MIN_AOV_ORDERS, lossLimitOf, startBudget,
   type AovBasis, type Plan, type PlanOffer,
 } from '@/lib/campaigns/plan'
 
@@ -14,11 +14,11 @@ import {
 // - un produs stă într-o singură campanie: grupele lansate își păstrează
 //   produsele (cea lansată mai devreme are întâietate), apoi ciornele, în
 //   ordinea lor; ce nu e în nicio grupă rămâne în campania principală;
-// - grupa are bugetul ei; comanda medie a produselor ei dă plafonul pe click,
-//   oprirea de siguranță și bugetul propus;
+// - grupa are bugetul ei; comanda medie a produselor ei dă oprirea de
+//   siguranță și bugetul propus;
 // - treapta se alege pe grupă, ca pe magazin: sub 15 conversii în 30 de zile,
-//   Shopping standard cu „Maximizează clicurile" (nu are nevoie de istoric);
-//   altfel Performance Max cu „Maximizează valoarea conversiilor".
+//   Shopping standard, altfel Performance Max; amândouă cu „Maximizează
+//   valoarea conversiilor", fără ROAS țintă.
 // =============================================
 
 /** Grupele care pot rula în același timp, pe lângă campania principală: altfel bugetul se fărâmițează. */
@@ -203,8 +203,6 @@ export type GroupPlan = {
   auto_type: 'shopping' | 'performance_max'
   type: 'shopping' | 'performance_max'
   stage: 'starter' | 'growth'
-  cpc_ceiling: number | null
-  cpc_ceiling_low: boolean
   loss_limit: { no_conversions: number; low_roas: number } | null
   budget: { suggested: number | null; chosen: number | null; daily: number | null }
   warnings: Note<GroupWarningId>[]
@@ -315,7 +313,6 @@ export function groupPlanFromTotals(group: ProductGroup, totals: GroupTotals, ct
   // ── Treapta, ca pe magazin; omul poate alege altfel ─────────────────────
   const autoType = conversions30 >= GROWTH_MIN_CONVERSIONS ? 'performance_max' : 'shopping'
   const type = group.campaign_type === 'auto' ? autoType : group.campaign_type
-  const cpcCeiling = type === 'shopping' ? cpcCeilingOf(aov) : null
 
   // ── Bugetul: ales de om, altfel o cincime din comanda medie a grupei ─────
   const suggested = startBudget(aov)
@@ -367,8 +364,6 @@ export function groupPlanFromTotals(group: ProductGroup, totals: GroupTotals, ct
     auto_type: autoType,
     type,
     stage: type === 'shopping' ? 'starter' : 'growth',
-    cpc_ceiling: cpcCeiling,
-    cpc_ceiling_low: cpcCeiling !== null && cpcCeiling < LOW_CPC,
     loss_limit: lossLimitOf(aov),
     budget: { suggested, chosen, daily },
     warnings,

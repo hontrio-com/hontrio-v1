@@ -389,7 +389,7 @@ export async function launchFromPlan(supabase: Supabase, userId: string, store: 
       negatives: plan.structure.brand_negatives.map(text => ({ text, match: 'PHRASE' as const })),
     }
     const spec: LaunchSpec = kind === 'shopping'
-      ? { ...common, kind, cpcCeiling: plan.structure.cpc_ceiling, campaignPriority: opts.overlap === 'keep' ? 0 : 1 }
+      ? { ...common, kind, campaignPriority: opts.overlap === 'keep' ? 0 : 1 }
       : {
         ...common, kind, languageConstant: targeting.language,
         finalUrl: store.store_url, goals: a.goals.map(g => ({ category: g.category, origin: g.origin })),
@@ -415,7 +415,8 @@ export async function launchFromPlan(supabase: Supabase, userId: string, store: 
       google_budget_id: ids.budget,
       ...(kind === 'shopping' ? { google_ad_group_id: ids.group } : { google_asset_group_id: ids.group }),
       target_roas: null,
-      cpc_ceiling: kind === 'shopping' ? plan.structure.cpc_ceiling : null,
+      // Fără plafon pe click: campaniile licitează pe valoarea vânzărilor
+      cpc_ceiling: null,
       excluded_item_ids: listing.kind === 'exclude_items' ? listing.item_ids : [],
       loss_check_from: now,
       budget_changed_at: now,
@@ -430,7 +431,7 @@ export async function launchFromPlan(supabase: Supabase, userId: string, store: 
         user_id: userId, store_id: store.id, ad_campaign_id: row.id, kind: 'launch', status: 'applied', source: 'user',
         params: {
           type: kind, stage, chosen: plan.settings.campaign_type, daily_budget: daily,
-          cpc_ceiling: spec.kind === 'shopping' ? spec.cpcCeiling : null, excluded: plan.exclusions.item_ids.length, google_campaign_id: ids.campaign,
+          bidding: 'maximize_conversion_value', excluded: plan.exclusions.item_ids.length, google_campaign_id: ids.campaign,
         },
       })
       await notify(supabase, userId, 'success', storedMessage('notifications.campaign_launched_title'),
@@ -514,7 +515,7 @@ export async function launchGroup(supabase: Supabase, userId: string, store: Pla
       endDateTime: group.ends_on ? endOfDay(group.ends_on) : null,
     }
     const spec: LaunchSpec = kind === 'shopping'
-      ? { ...common, kind, cpcCeiling: gp.cpc_ceiling, campaignPriority: opts.overlap === 'keep' ? 0 : 1 }
+      ? { ...common, kind, campaignPriority: opts.overlap === 'keep' ? 0 : 1 }
       : {
         ...common, kind, languageConstant: targeting.language,
         finalUrl: store.store_url, goals: a.goals.map(g => ({ category: g.category, origin: g.origin })),
@@ -542,7 +543,7 @@ export async function launchGroup(supabase: Supabase, userId: string, store: Pla
       google_budget_id: ids.budget,
       ...(kind === 'shopping' ? { google_ad_group_id: ids.group } : { google_asset_group_id: ids.group }),
       target_roas: null,
-      cpc_ceiling: kind === 'shopping' ? gp.cpc_ceiling : null,
+      cpc_ceiling: null,
       included_item_ids: items,
       excluded_item_ids: [],
       loss_check_from: start,
@@ -564,7 +565,7 @@ export async function launchGroup(supabase: Supabase, userId: string, store: Pla
         user_id: userId, store_id: store.id, ad_campaign_id: row.id, kind: 'launch', status: 'applied', source: 'user',
         params: {
           type: kind, stage: gp.stage, daily_budget: daily,
-          cpc_ceiling: spec.kind === 'shopping' ? spec.cpcCeiling : null, included: items.length, google_campaign_id: ids.campaign,
+          bidding: 'maximize_conversion_value', included: items.length, google_campaign_id: ids.campaign,
           group_id: group.id, group: group.name, starts_on: later, ends_on: group.ends_on,
         },
       })

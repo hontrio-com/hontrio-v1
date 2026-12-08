@@ -3,8 +3,9 @@ import { toMicros, type MutateOperation } from '@/lib/google/ads'
 // =============================================
 // Operațiile Google Ads API (REST v26) pe care le trimite Hontrio: lansarea
 // unei campanii (Shopping standard la pornire, Performance Max doar pe feed
-// la creștere) și modificările de după. Funcții pure: primesc tot ce le
-// trebuie și întorc `mutateOperations`, deci se pot verifica fără Google.
+// la creștere, amândouă licitând pe valoarea vânzărilor) și modificările de
+// după. Funcții pure: primesc tot ce le trebuie și întorc `mutateOperations`,
+// deci se pot verifica fără Google.
 //
 // Câmpurile vin din definițiile oficiale v26 (googleapis/googleapis) și din
 // exemplul `add_performance_max_retail_campaign` al Google. Vezi
@@ -47,10 +48,13 @@ type Common = {
   endDateTime?: string | null
 }
 
+/**
+ * Shopping standard cu „Maximizează valoarea conversiilor", fără ROAS țintă. Google o permite la Shopping standard
+ * din iunie 2026, și într-un cont fără conversii (verificat cu validateOnly pe 08.12.2026); ROAS-ul țintă cere în
+ * continuare 15 conversii în 30 de zile, iar „Maximizează conversiile" nu e permis la Shopping.
+ */
 export type StarterSpec = Common & {
   kind: 'shopping'
-  /** Plafonul pe click al „Maximizează clicurile"; null = fără plafon. */
-  cpcCeiling: number | null
   /** 0 când omul își păstrează campaniile Shopping (ale lui au întâietate), altfel 1. */
   campaignPriority: 0 | 1
 }
@@ -170,8 +174,9 @@ export const LISTING_BID_FALLBACK = 1
 /**
  * Oferta pe nodurile care licitează, la Shopping standard. Google o cere pe fiecare unitate
  * inclusă (fieldError.REQUIRED la cpc_bid_micros, văzut la validarea primului client), deși
- * „Maximizează clicurile" licitează singur, în limita plafonului. Punem chiar plafonul, ca nodul
- * să nu poată licita peste el nici dacă cineva trece campania pe CPC manual.
+ * licitarea pe valoare n-o folosește (Google pune singur oferta la fiecare licitație). Campaniile
+ * lansate înainte pe „Maximizează clicurile" aveau un plafon pe click și îl puneau și pe noduri;
+ * celelalte primesc o unitate din moneda contului.
  */
 export function listingBidMicros(cpcCeiling: number | null, billableUnitMicros?: number): string {
   return toMicros(cpcCeiling ?? LISTING_BID_FALLBACK, billableUnitMicros)
@@ -259,8 +264,8 @@ export function buildLaunchOperations(spec: LaunchSpec): MutateOperation[] {
           ...common,
           advertisingChannelType: 'SHOPPING',
           shoppingSetting: { ...shoppingSetting, campaignPriority: spec.campaignPriority },
-          // „Maximizează clicurile": Google licitează singur în limita bugetului, cu plafonul nostru pe click
-          targetSpend: spec.cpcCeiling ? { cpcBidCeilingMicros: toMicros(spec.cpcCeiling, spec.billableUnitMicros) } : {},
+          // Licitarea pe vânzări: Google aduce cea mai mare valoare a vânzărilor din buget, fără ROAS țintă
+          maximizeConversionValue: {},
           networkSettings: { targetGoogleSearch: true, targetSearchNetwork: false, targetContentNetwork: false },
         },
       },
@@ -302,7 +307,7 @@ export function buildLaunchOperations(spec: LaunchSpec): MutateOperation[] {
       },
     })
     ops.push({ adGroupAdOperation: { create: { adGroup: adGroupPath(cid, GROUP), status: 'ENABLED', ad: { shoppingProductAd: {} } } } })
-    ops.push(...shoppingListingOps(cid, GROUP, spec.listing, listingBidMicros(spec.cpcCeiling, spec.billableUnitMicros)))
+    ops.push(...shoppingListingOps(cid, GROUP, spec.listing, listingBidMicros(null, spec.billableUnitMicros)))
   } else {
     ops.push({
       assetGroupOperation: {
@@ -340,6 +345,19 @@ export type LaunchIds = { budget: string | null; campaign: string | null; group:
 
 export function campaignStatusOp(cid: string, campaignId: string, status: 'ENABLED' | 'PAUSED'): MutateOperation {
   return { campaignOperation: { update: { resourceName: campaignPath(cid, campaignId), status }, updateMask: 'status' } }
+}
+
+/**
+ * O campanie Shopping trece pe licitarea pe vânzări („Maximizează valoarea conversiilor", fără ROAS țintă). Masca
+ * numește câmpul ROAS-ului, lăsat gol: așa schimbă Google strategia fără să pună o țintă.
+ */
+export function valueBiddingOp(cid: string, campaignId: string): MutateOperation {
+  return {
+    campaignOperation: {
+      update: { resourceName: campaignPath(cid, campaignId), maximizeConversionValue: {} },
+      updateMask: 'maximizeConversionValue.targetRoas',
+    },
+  }
 }
 
 export function budgetOp(cid: string, budgetId: string, amount: number, billableUnitMicros: number): MutateOperation {

@@ -19,6 +19,8 @@ export type ActionKind =
   // Ale pilotului
   | 'pause_loss_limit' | 'graduate' | 'set_budget'
   | 'exclude_products' | 'sync_products' | 'add_negatives'
+  // Trecerea unei campanii Shopping de pe „Maximizează clicurile" pe licitarea pe vânzări (08.12.2026)
+  | 'set_bidding'
   // Vechi, din jurnal: de când Hontrio lucra cu marje (nu se mai propun)
   | 'set_target' | 'segment'
 

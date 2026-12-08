@@ -20,6 +20,7 @@ import { addDays, dayStr, daysBetween, isTransientGoogleError, refreshFrom, toda
 import { alertBudgetSpent, alertLossStop, alertPilotBlocked, alertProposals, alertProtectionFailed } from '@/lib/ads/alerts'
 import { loadPlanContext, planReadErrors, STORE_PLAN_COLUMNS, type PlanContext, type PlanStore } from '@/lib/campaigns/context'
 import { brandTerms } from '@/lib/campaigns/plan'
+import { readLossLimits, writeLossLimits } from '@/lib/campaigns/plan-cache'
 import { syncMerchant, type MerchantLabels } from '@/lib/merchant/sync'
 import { pilotPausedFor } from '@/lib/admin/pilot-pause'
 
@@ -366,6 +367,11 @@ async function runPass(supabase: Supabase, storeId: string, opts: { deadline?: n
     const firstPlan = await readPlan()
     if ('note' in firstPlan) return firstPlan
     let context = firstPlan
+    // Limitele opririi de siguranță, pentru oprirea din oră în oră (refreshToday), care nu citește planul
+    await writeLossLimits(supabase, storeId, {
+      store: context.plan.structure.loss_limit,
+      groups: Object.fromEntries(context.groupPlans.map(p => [p.group.id, p.loss_limit])),
+    })
     const env: ApplyEnv = { supabase, store, ctx: context, token, acc, campaigns }
 
     const flagged = new Set<string>()
@@ -375,6 +381,17 @@ async function runPass(supabase: Supabase, storeId: string, opts: { deadline?: n
       await protect(env, p, storeName)
     }
     if (flagged.size) env.campaigns = campaigns = await ownCampaigns()
+
+    // Licitarea pe vânzări (08.12.2026): o campanie Shopping lansată pe „Maximizează clicurile" trece pe
+    // „Maximizează valoarea conversiilor", fără ROAS țintă; și pe pauză, ca la repornire să liciteze deja pe vânzări
+    // O eroare neașteptată aici nu oprește restul trecerii: se reîncearcă mâine
+    if (!paused) {
+      try {
+        if (await toValueBidding(env, google)) env.campaigns = campaigns = await ownCampaigns()
+      } catch (err) {
+        logError('autopilot', 'Trecerea pe licitarea pe vânzări n-a mers', { storeId, error: err instanceof Error ? err.message : String(err) })
+      }
+    }
 
     // ── 2. Restul datelor zilei: auditul, cifrele pe produs, termenii de căutare, Merchant Center ──
     // Proaspăt = un rezultat bun recent al contului de acum. O citire nereușită nu îl ține loc: se încearcă din nou
@@ -505,9 +522,10 @@ async function runPass(supabase: Supabase, storeId: string, opts: { deadline?: n
 
 /**
  * Cifrele campaniilor unui magazin cu campanii pornite, de la ultima trecere zilnică până azi (și pe produs, pentru
- * ieri și azi), cu două cereri la Google: paginile arată ziua de azi fără să aștepte trecerea de mâine. Pilotul judecă tot doar zilele
- * încheiate (citește până ieri), deci oprirea de siguranță nu se schimbă. O eroare nu se scrie pe magazin: o
- * spune trecerea zilnică, dacă rămâne; aici se reîncearcă la ora următoare.
+ * ieri și azi), cu două cereri la Google: paginile arată ziua de azi fără să aștepte trecerea de mâine. Bucla pilotului
+ * judecă tot doar zilele încheiate, dar oprirea de siguranță se uită și la ziua de azi (todayLossStops), ca o campanie
+ * fără vânzări să nu cheltuie până la trecerea de a doua zi. O eroare nu se scrie pe magazin: o spune trecerea
+ * zilnică, dacă rămâne; aici se reîncearcă la ora următoare.
  */
 export async function refreshToday(storeId: string): Promise<string> {
   const supabase = createAdminClient()
@@ -546,15 +564,124 @@ export async function refreshToday(storeId: string): Promise<string> {
   await saveCampaignDays(supabase, storeId, acc, days, syncedAt)
   await saveProductDays(supabase, storeId, products)
   await supabase.from('stores').update({ ads_today_at: syncedAt }).eq('id', storeId)
+  // Oprirea de siguranță și pe ziua de azi, cu cheltuiala de până acum (§5)
+  const stopped = await todayLossStops(supabase, store, acc, nowMs)
   // i18n-ignore: rezumat tehnic pentru jurnalul cronului
-  return `ok days=${days.length} products=${products.length}`
+  return `ok days=${days.length} products=${products.length}${stopped ? ` stopped=${stopped}` : ''}`
+}
+
+/** Fereastra opririi de siguranță a fiecărei campanii, de la lansare sau ultima repornire până în ziua `to`, cu vânzările din magazin. */
+async function lossWindows(supabase: Supabase, storeId: string, campaigns: CampaignRow[], to: string): Promise<Map<string, Window>> {
+  const startOf = (c: CampaignRow) => c.loss_check_from ?? c.launched_at ?? `${to}T00:00:00Z`
+  const since = campaigns.map(c => startOf(c).slice(0, 10)).reduce((a, b) => (b < a ? b : a), to)
+  const lossStartOf = new Map(campaigns.map(c => [c.google_campaign_id!, startOf(c)]))
+  const earliest = Math.min(...[...lossStartOf.values()].map(v => Date.parse(v)).filter(Number.isFinite))
+  const ordersFrom = Number.isFinite(earliest) ? new Date(earliest).toISOString() : `${since}T00:00:00Z`
+  const [rows, orders] = await Promise.all([
+    readAll<DayRow>((a, b) => supabase.from('ad_metrics_daily')
+      .select('google_campaign_id, date, cost, clicks, conversions, conversions_value')
+      .eq('store_id', storeId).in('google_campaign_id', campaigns.map(c => c.google_campaign_id!)).gte('date', since).lte('date', to)
+      .order('google_campaign_id').order('date').range(a, b)),
+    hontrioOrders(supabase, storeId, ordersFrom),
+  ])
+  const sales = salesByCampaign(orders, lossStartOf)
+  const out = new Map<string, Window>()
+  for (const c of campaigns) {
+    const own = rows.filter(r => r.google_campaign_id === c.google_campaign_id).map(toDay)
+    out.set(c.id, withStoreSales(windowOf(own, startOf(c).slice(0, 10), to), sales.get(c.google_campaign_id!)))
+  }
+  return out
+}
+
+/**
+ * Oprirea de siguranță din oră în oră, cu ziua de azi: aceeași regulă ca la trecerea zilnică (lossStops), pe
+ * cheltuiala de la lansare sau ultima repornire până acum, cu vânzările din magazin. Limitele vin din planul
+ * trecerii zilnice (readLossLimits), ca ora să nu citească tot catalogul; contextul întreg se încarcă doar când
+ * chiar e ceva de oprit. Întoarce câte campanii a oprit.
+ */
+async function todayLossStops(supabase: Supabase, store: { id: string; user_id: string }, acc: Account, nowMs: number): Promise<number> {
+  // Oprirea de urgență a pilotului: nicio schimbare în Google Ads, ca la trecerea zilnică
+  if ((await pilotPausedFor(supabase, store.user_id)) !== null) return 0
+  const live = (await loadCampaigns(supabase, store.id)).filter(c => c.status === 'active' && inAccount(c, acc.customer_id))
+  if (!live.length) return 0
+  const limits = await readLossLimits(supabase, store.id)
+  if (!limits) return 0
+  // Google socotește zilele în fusul orar al contului, unde poate fi deja mâine; o zi fără cifre nu adaugă nimic
+  const windows = await lossWindows(supabase, store.id, live, addDays(dayStr(new Date(nowMs)), 1))
+  const stops = lossStops(live.map((c): OptCampaign => ({
+    id: c.id, google_campaign_id: c.google_campaign_id!, type: c.type, stage: c.stage ?? 'growth', segment: c.segment ?? 'all',
+    status: 'active', days_live: daysSince(c.launched_at, nowMs) ?? 0, daily_budget: c.daily_budget ?? 0, group: !!c.product_group_id,
+    days_since_budget_change: null, google: null, since_loss_check: windows.get(c.id) ?? EMPTY, eval30: EMPTY, recent14: EMPTY,
+    // Campania unei grupe are limita grupei (null = fără limită); celelalte, pe a magazinului
+    ...(c.product_group_id && c.product_group_id in limits.groups ? { loss_limit: limits.groups[c.product_group_id] } : {}),
+  })), limits.store)
+  if (!stops.length) return 0
+  // Ceva de oprit: cu magazinul rezervat, ca trecerea zilnică să nu oprească aceeași campanie în același timp
+  const lease = await claimStore(supabase, store.id)
+  if (lease === null) return 0
+  try {
+    const env = await loadApplyEnv(supabase, store.id)
+    if ('error' in env) {
+      logError('autopilot', 'Oprirea de siguranță de azi n-a putut citi magazinul', { storeId: store.id, error: env.error })
+      return 0
+    }
+    const storeName = env.store.store_name || env.store.store_url
+    let stopped = 0
+    for (const p of stops) {
+      // Între timp campania poate să se fi oprit (omul, trecerea zilnică)
+      if (env.campaigns.find(x => x.id === p.campaign_id)?.status !== 'active') continue
+      if (await protect(env, p, storeName)) stopped++
+    }
+    return stopped
+  } finally {
+    await releaseStore(supabase, store.id, lease)
+  }
+}
+
+/** Strategiile pe clicuri: o campanie Shopping de-a noastră care licitează așa trece pe vânzări. */
+const CLICK_BIDDING = new Set(['TARGET_SPEND', 'MANUAL_CPC', 'ENHANCED_CPC'])
+const VALUE_BIDDING = new Set(['MAXIMIZE_CONVERSION_VALUE', 'TARGET_ROAS'])
+
+/**
+ * Campaniile Shopping lansate pe clicuri trec pe licitarea pe vânzări, o singură dată fiecare: dacă omul o pune
+ * apoi din nou pe clicuri, din Google Ads, alegerea lui rămâne (ca bugetul sau starea, pe care pilotul le preia).
+ * Una trecută deja pe vânzări din Google își pierde doar plafonul vechi pe click. O strategie necunoscută (sau
+ * necitită) rămâne cum e. Întoarce câte campanii s-au schimbat.
+ */
+async function toValueBidding(env: ApplyEnv, google: Map<string, CampaignState>): Promise<number> {
+  const shopping = env.campaigns.filter(c => c.type === 'shopping' && (c.status === 'active' || c.status === 'paused') && inAccount(c, env.acc.customer_id))
+  if (!shopping.length) return 0
+  const { data: done, error } = await env.supabase.from('ad_actions').select('ad_campaign_id')
+    .eq('store_id', env.store.id).eq('kind', 'set_bidding').eq('status', 'applied')
+  if (error) {
+    logError('autopilot', 'Trecerea pe licitarea pe vânzări a rămas pentru trecerea următoare', { storeId: env.store.id, error: error.message })
+    return 0
+  }
+  const switched = new Set((done ?? []).map(r => r.ad_campaign_id as string))
+  let changed = 0
+  for (const c of shopping) {
+    const bidding = google.get(c.google_campaign_id!)?.bidding ?? null
+    if (bidding && VALUE_BIDDING.has(bidding)) {
+      if (c.cpc_ceiling !== null) {
+        const { error: clearError } = await env.supabase.from('ad_campaigns').update({ cpc_ceiling: null }).eq('id', c.id)
+        if (!clearError) changed++
+      }
+      continue
+    }
+    if (!bidding || !CLICK_BIDDING.has(bidding) || switched.has(c.id)) continue
+    const r = await applyAndLog(env, 'set_bidding', c.id, { from: bidding.toLowerCase(), to: 'maximize_conversion_value' }, {
+      source: 'autopilot', reason: storedMessage('campaigns.reason_set_bidding'),
+    })
+    if (r.ok) changed++
+  }
+  return changed
 }
 
 /**
  * Oprirea de siguranță pe o campanie: protecție, se aplică în ambele moduri. Omul află mereu, fie că
  * campania s-a oprit, fie că Google a refuzat oprirea (atunci campania pierde mai departe).
  */
-async function protect(env: ApplyEnv, p: Proposal, storeName: string) {
+async function protect(env: ApplyEnv, p: Proposal, storeName: string): Promise<boolean> {
   const c = env.campaigns.find(x => x.id === p.campaign_id)
   const r = await applyAndLog(env, 'pause_loss_limit', p.campaign_id, p.params, { source: 'autopilot', reason: storedMessage(p.reason.key, p.reason.params) })
   const campaign = c?.name || c?.google_campaign_id || ''
@@ -565,6 +692,7 @@ async function protect(env: ApplyEnv, p: Proposal, storeName: string) {
   } else {
     await alertProtectionFailed(env.supabase, env.store.user_id, { store: storeName, campaign })
   }
+  return r.ok
 }
 
 async function saveCampaignDays(supabase: Supabase, storeId: string, acc: Account, days: CampaignDay[], syncedAt: string) {

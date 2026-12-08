@@ -8,7 +8,7 @@
   "unread_count_other": "{{count}} new",
   "announcement": "Announcement",
   "campaign_launched_title": "Your campaign is live",
-  "campaign_launched_starter": "“{{name}}” is in your Google Ads account as a Standard Shopping campaign with “Maximize clicks”. The autopilot watches the numbers every day.",
+  "campaign_launched_starter": "“{{name}}” is in your Google Ads account as a Standard Shopping campaign that bids on sales value. The autopilot watches the numbers every day.",
   "campaign_launched_growth": "“{{name}}” is in your Google Ads account as a Performance Max campaign with only your feed products. The autopilot watches the numbers every day.",
   "loss_limit_title": "A campaign was stopped at the loss limit",
   "proposals_title": "The autopilot has new proposals",

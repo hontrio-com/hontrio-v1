@@ -1,7 +1,7 @@
 // =============================================
 // Comenzile magazinului, pe scurt: comanda medie și cât adaugă o comandă peste
 // valoarea produselor (transport, taxe). Planul de campanie, grupele și pilotul
-// le folosesc ca unitate de măsură: plafonul pe click, oprirea de siguranță,
+// le folosesc ca unitate de măsură: oprirea de siguranță, bugetul propus,
 // pragurile pentru produse și căutări.
 //
 // Google Ads primește valoarea conversiei de la magazin: la Edinio, TOTALUL

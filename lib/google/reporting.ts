@@ -114,6 +114,8 @@ export type CampaignState = {
   primary_status: string | null
   reasons: string[]
   target_roas: number | null
+  /** Strategia de licitare din Google: TARGET_SPEND = „Maximizează clicurile", MAXIMIZE_CONVERSION_VALUE = pe vânzări. */
+  bidding?: string | null
   budget: number | null
   recommended_budget: number | null
 }
@@ -123,12 +125,12 @@ export async function fetchCampaignStates(token: string, acc: Account, ids: stri
   const list = idList(ids)
   if (!list) return []
   const rows = await search<{
-    campaign?: { id?: string; status?: string; primaryStatus?: string; primaryStatusReasons?: string[]; maximizeConversionValue?: { targetRoas?: number } }
+    campaign?: { id?: string; status?: string; primaryStatus?: string; primaryStatusReasons?: string[]; biddingStrategyType?: string; maximizeConversionValue?: { targetRoas?: number } }
     campaignBudget?: { amountMicros?: string; hasRecommendedBudget?: boolean; recommendedBudgetAmountMicros?: string }
   // i18n-ignore: interogare tehnică (GAQL / Merchant Reports)
   }>(token, acc.customer_id, `
     SELECT campaign.id, campaign.status, campaign.primary_status, campaign.primary_status_reasons,
-           campaign.maximize_conversion_value.target_roas,
+           campaign.bidding_strategy_type, campaign.maximize_conversion_value.target_roas,
            campaign_budget.amount_micros, campaign_budget.has_recommended_budget, campaign_budget.recommended_budget_amount_micros
     FROM campaign
     WHERE campaign.id IN (${list})`, acc.login_customer_id)
@@ -138,6 +140,7 @@ export async function fetchCampaignStates(token: string, acc: Account, ids: stri
     primary_status: r.campaign!.primaryStatus ?? null,
     reasons: r.campaign!.primaryStatusReasons ?? [],
     target_roas: r.campaign!.maximizeConversionValue?.targetRoas ?? null,
+    bidding: r.campaign!.biddingStrategyType ?? null,
     budget: r.campaignBudget?.amountMicros ? fromMicros(r.campaignBudget.amountMicros) : null,
     recommended_budget: r.campaignBudget?.hasRecommendedBudget && r.campaignBudget.recommendedBudgetAmountMicros
       ? fromMicros(r.campaignBudget.recommendedBudgetAmountMicros) : null,

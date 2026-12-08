@@ -65,7 +65,7 @@ licita singuri prețul în sus. La lansare omul alege:
 
 | Treaptă | Când | Ce campanie |
 |---|---|---|
-| **Pornire** (`starter`) | contul are sub 15 cumpărări în 30 de zile, minimul Google pentru licitarea pe valoare la Shopping | **Shopping standard**, „Maximizează clicurile” cu plafon pe click, oprire de siguranță |
+| **Pornire** (`starter`) | contul are sub 15 cumpărări în 30 de zile | **Shopping standard**, „Maximizează valoarea conversiilor” fără ROAS țintă, oprire de siguranță |
 | **Creștere** (`growth`) | ≥ 15 cumpărări în 30 de zile | **Performance Max doar pe feed**, „Maximizează valoarea conversiilor” fără ROAS țintă |
 
 Treapta „segmentare” (două PMax, pe marjă mare și mică) a existat până la 10.11.2026;
@@ -80,13 +80,21 @@ puțin precis, dar în aceeași direcție.
 Trecerea **pornire → creștere** e o acțiune propusă (vezi §6): Hontrio creează PMax fără
 țintă, cu același buget, apoi o oprește pe cea de pornire.
 
+**Licitarea pe vânzări (08.12.2026).** Până atunci, pornirea licita pe clicuri („Maximizează
+clicurile”, cu plafon de 1% din comanda medie), pentru că ROAS-ul țintă cere 15 conversii în 30
+de zile. Din iunie 2026, Google permite la Shopping standard și „Maximizează valoarea
+conversiilor” fără ROAS țintă, chiar într-un cont fără nicio conversie (verificat cu
+`validateOnly` pe 08.12.2026; „Maximizează conversiile” e refuzat la Shopping cu
+`OPERATION_NOT_PERMITTED_FOR_CONTEXT`). Omul vrea vânzări, nu clicuri, așa că ambele trepte
+licitează acum pe valoarea vânzărilor. Campaniile lansate înainte trec singure (§6, pasul 1).
+Pragul de 15 cumpărări rămâne doar pentru trecerea la Performance Max.
+
 **Tipul ales de om (24.11.2026).** Pe ciorna campaniei principale, `chosen_type`
 (migrations/038): `auto` (implicit, recomandat) urmează treptele de mai sus;
 `performance_max` lansează direct Performance Max (§3.2), oricâte cumpărări ar avea contul.
-Pagina îl avertizează sub 15 cumpărări: Google licitează pe valoare abia de la ele, deci
-campania învață greu. Treapta (`stage.id`) rămâne a contului; tipul e în `structure.type`, iar
-plafonul pe click și modul excluderilor (lista de ID-uri până la 990, apoi eticheta) urmează
-tipul. Campania lansată se salvează cu `stage = growth`, ca pilotul să nu propună o „trecere”
+Pagina îl avertizează sub 15 cumpărări: fără istoric, Performance Max învață greu. Treapta
+(`stage.id`) rămâne a contului; tipul e în `structure.type`, iar modul excluderilor (lista de
+ID-uri până la 990, apoi eticheta) urmează tipul. Campania lansată se salvează cu `stage = growth`, ca pilotul să nu propună o „trecere”
 a unui PMax. Alegerea contează doar la lansare: o campanie care rulează nu-și schimbă tipul.
 Pagina trimite la lansare tipul pe care l-a arătat (`expected_type`); dacă planul de acum spune
 altul (alegerea s-a schimbat între timp, sau auditul proaspăt a mutat treapta), lansarea întoarce
@@ -109,18 +117,18 @@ temporare negative:
 2. `campaignOperation.create`:
    - `name`: „Hontrio · Pornire · {magazin}”, `status: ENABLED`, `advertisingChannelType: SHOPPING`
    - `shoppingSetting: { merchantId, feedLabel?, campaignPriority: 0|1 }`; prioritatea 0 doar dacă omul își păstrează campaniile
-   - `targetSpend: { cpcBidCeilingMicros }` („Maximizează clicurile”, cu plafonul din §5); fără plafon, `targetSpend: {}`
+   - `maximizeConversionValue: {}` („Maximizează valoarea conversiilor”, fără ROAS țintă, §2); până la 08.12.2026 `targetSpend: { cpcBidCeilingMicros }`
    - `networkSettings: { targetGoogleSearch: true, targetSearchNetwork: false, targetContentNetwork: false }`
    - `geoTargetTypeSetting: { positiveGeoTargetType: PRESENCE }`
    - `containsEuPoliticalAdvertising: DOES_NOT_CONTAIN_EU_POLITICAL_ADVERTISING`
    - `finalUrlSuffix`: UTM-urile noastre (§3.3)
 3. `campaignCriterionOperation.create`: țara (`location.geoTargetConstant`, ID-ul căutat cu GAQL în `geo_target_constant`).
-4. `adGroupOperation.create`: `type: SHOPPING_PRODUCT_ADS`, fără ofertă (licitează Google). **Neverificat**: că API-ul acceptă grupul și nodurile fără `cpcBidMicros` la „Maximizează clicurile”.
+4. `adGroupOperation.create`: `type: SHOPPING_PRODUCT_ADS`, fără ofertă (licitează Google).
 5. `adGroupAdOperation.create`: `ad: { shoppingProductAd: {} }`.
 6. `adGroupCriterionOperation.create`: arborele de produse.
    - Fără excluderi: o singură rădăcină `UNIT`.
    - Cu excluderi: rădăcina `SUBDIVISION`. Sub ea, câte un `UNIT` cu `negative: true` și `caseValue.productItemId.value` pentru fiecare produs exclus, plus „restul” (`UNIT`, `productItemId: {}`).
-   - Nodurile nu au ofertă; o campanie veche cu CPC manual folosește oferta grupului de anunțuri.
+   - Subdiviziunile și nodurile negative n-au ofertă. Unitățile incluse au `cpcBidMicros`, pentru că Google îl cere (`fieldError.REQUIRED`, văzut la primul client): o unitate din moneda contului, pe care licitarea pe valoare n-o folosește. Campaniile lansate pe „Maximizează clicurile” aveau pe noduri chiar plafonul.
 
 ### 3.2 Creștere — Performance Max doar pe feed
 
@@ -211,9 +219,8 @@ Unitatea de măsură e **comanda medie** (`economics.aov`): totalul comenzilor d
   - cât cheltuie contul acum pe zi pe Shopping și Performance Max (`shopping_cost30 ÷ 30`, din audit);
   - altfel o cincime din comanda medie (de exemplu 50 lei pe zi la o comandă medie de 250 lei);
   - rotunjită ușor de citit (din 5 în 5 peste 20, din 10 în 10 peste 100).
-- **Plafonul pe click la pornire** = 1% din comanda medie: la o vânzare din 100 de clicuri,
-  vânzarea își acoperă reclama. Sub 0,05 în moneda contului avertizăm: campania va avea foarte
-  puțin trafic.
+- **Licitarea**: „Maximizează valoarea conversiilor”, fără ROAS țintă și fără plafon pe click,
+  la ambele trepte (§2). Comanda medie nu mai dă un plafon; rămâne unitatea pentru oprire și buget.
 - **Oprirea de siguranță (pornire și creștere)**, de la lansare sau de la ultima repornire
   (`loss_check_from`), oricât de demult ar fi: fereastra nu se taie la 30 sau 45 de zile, ca o
   campanie care pierde încet să ajungă totuși la limită:
@@ -231,6 +238,15 @@ Unitatea de măsură e **comanda medie** (`economics.aov`): totalul comenzilor d
   La campania unei grupe, comanda medie (deci și limita) e a grupei (§13), nu a magazinului.
   Oprirea se face și în modul cu aprobare, fiindcă e protecție, iar omul primește
   notificare și e-mail (§6, „Ce află omul”). Dacă o repornește, socoteala începe de la zero.
+
+  **Din oră în oră (08.12.2026).** Fără plafon pe click, o zi proastă poate cheltui mai repede,
+  așa că oprirea se verifică și cu ziua de azi: după cifrele de azi (§6), aceeași regulă, pe
+  cheltuiala de la lansare sau repornire până acum. Limitele le păstrează trecerea zilnică în
+  `store_plan_cache` (`kind = loss_limits`, magazinul și fiecare grupă), ca ora să nu citească
+  tot catalogul; până la prima ei trecere se iau din planul păstrat al paginii Campanii. Contextul
+  întreg se încarcă doar când chiar e ceva de oprit, cu magazinul rezervat (ca trecerea zilnică să
+  nu oprească aceeași campanie în același timp). Oprirea de urgență a pilotului și factura
+  neplătită o opresc și aici.
 - **Performance Max** pornește și rămâne fără ROAS țintă. Ținta unei campanii vechi (făcută
   înainte de 10.11.2026) rămâne cea din Google; Hontrio n-o mai schimbă.
 
@@ -238,7 +254,12 @@ Unitatea de măsură e **comanda medie** (`economics.aov`): totalul comenzilor d
 
 **O trecere pe magazin**, în ordinea asta, ca nimic să nu poată întârzia protecția:
 1. **Protecția întâi:** metricile pe campanie, starea campaniilor din Google, apoi oprirea de
-   siguranță (§5).
+   siguranță (§5). Apoi licitarea pe vânzări (§2): o campanie Shopping care licitează încă pe
+   clicuri (`campaign.bidding_strategy_type` = `TARGET_SPEND`, `MANUAL_CPC` sau `ENHANCED_CPC`)
+   trece pe „Maximizează valoarea conversiilor” (`set_bidding` în jurnal, `cpc_ceiling` devine
+   null), și cea pe pauză, ca la repornire să liciteze deja pe vânzări. Se face o singură dată pe
+   campanie: dacă omul o pune apoi din nou pe clicuri, din Google Ads, alegerea lui rămâne, ca la
+   buget sau la stare. Nu se face cât pilotul e oprit de urgență.
 2. **Restul datelor:** auditul (dacă e mai vechi de o zi), metricile pe produs, termenii de
    căutare, Merchant Center.
 3. **Bucla** (regulile de mai jos, fără oprirea făcută deja la pasul 1), apoi arborii de produse
@@ -260,7 +281,7 @@ că o campanie lansată azi n-ar avea cifre în pagină până mâine după-amia
 rămas din fiecare oră, cronul citește pentru magazinele cu campanii pornite și zilele de după ultima
 trecere, până azi (cel puțin de ieri), cu două cereri la Google pe magazin: metricile pe zi și pe
 campanie și, pentru ieri și azi, cele pe produs (fișa campaniei). Când a făcut-o se scrie în `stores.ads_today_at`. Paginile arată atunci și ziua de
-azi. Pilotul judecă tot doar până ieri, deci oprirea de siguranță și bucla nu se schimbă.
+azi. Bucla judecă tot doar până ieri; oprirea de siguranță se uită și la ziua de azi (§5).
 
 Ferestre: 30 de zile fără ultimele 2, ca evaluare; 14 zile, ca semnal recent.
 
@@ -417,7 +438,7 @@ SEE, cu linkul către pagina Google despre CSS.
   - pe ciornă (setările): `mode`, `max_daily_budget`, `chosen_type` (tipul campaniei principale, §2);
   - pe campaniile lansate:
     - legătura cu Google: `stage`, `segment`, `merchant_center_id`, `feed_label`, `google_budget_id`, `google_asset_group_id`, `google_ad_group_id`;
-    - ce s-a aplicat: `target_roas`, `cpc_ceiling`, `excluded_item_ids`;
+    - ce s-a aplicat: `target_roas`, `cpc_ceiling` (doar campaniile lansate pe clicuri, până la trecerea lor pe vânzări), `excluded_item_ids`;
     - când s-a schimbat: `target_changed_at`, `budget_changed_at`, `loss_check_from`;
     - starea: `last_synced_at`, `last_error`, `paused_reason`.
 - `google_audits` (un rând pe magazin), `ad_metrics_daily`, `ad_product_metrics_daily`,
@@ -475,7 +496,7 @@ Totul e construit după documentație și verificat pe un API simulat. La primul
 - eligibilitatea rapoartelor de piață pentru conturile din România;
 - campaniile pe grupe (§13): arborele cu lista de produse incluse la Shopping standard și
   `start_date_time` / `end_date_time` cu granularitate de zi, pe ambele tipuri;
-- „Maximizează clicurile” la Shopping standard: `targetSpend` cu `cpcBidCeilingMicros`, grupul de anunțuri și nodurile fără ofertă.
+- licitarea pe valoare la Shopping standard, fără ROAS țintă, într-un cont fără conversii: lansarea și trecerea campaniilor care rulează, acceptate cu `validateOnly` (08.12.2026); cum cheltuie pe o campanie reală, încă nevăzut.
 
 ## 13. Campaniile pe grupe de produse (făcute de om)
 
@@ -500,16 +521,16 @@ rămâne în campania principală. O grupă încheiată nu mai ține nimic; plan
 prinde dacă o relansezi. Motivele de excludere ale planului (§4) se aplică și grupelor.
 
 **Comanda medie a grupei** = vânzările grupei pe comandă × (totalul comenzii ÷ produse) al
-magazinului; fără vânzări, prețul mediu al produselor ei. Din ea ies plafonul pe click,
-oprirea de siguranță și bugetul propus, ca la magazin (§5).
+magazinului; fără vânzări, prețul mediu al produselor ei. Din ea ies oprirea de siguranță și
+bugetul propus, ca la magazin (§5).
 
 **Conversiile din 30 de zile** ale grupei: ce a raportat Google pe produsele ei
 (`shopping_performance_view`, toate campaniile Shopping/PMax ale contului) sau, până la
 prima trecere a pilotului, comenzile aduse de Google (gclid/UTM) cu produsele ei.
 
 **Treapta**, aleasă de Hontrio din conversii (`campaign_type = auto`, recomandat) sau de om:
-- sub 15 conversii în 30 de zile: Shopping standard cu „Maximizează clicurile” (nu are nevoie
-  de istoric) și oprire de siguranță; trece singură la PMax când strânge 15 conversii ale ei;
+- sub 15 conversii în 30 de zile: Shopping standard cu „Maximizează valoarea conversiilor”,
+  fără ROAS țintă, și oprire de siguranță; trece singură la PMax când strânge 15 conversii ale ei;
 - de la 15: Performance Max fără ROAS țintă;
 - PMax ales de om cu puține conversii primește un avertisment: învață greu.
 

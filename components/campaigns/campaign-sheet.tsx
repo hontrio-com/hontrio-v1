@@ -152,9 +152,7 @@ function SheetBody({ view: v, onClose, plan, f, period, onEdit, onPlan, onChange
               {[
                 { label: t('campaigns.g_stat_products'), value: f.int.format(g.counts.included) },
                 { label: t('campaigns.g_stat_conversions'), value: f.num.format(g.conversions30) },
-                g.type === 'shopping'
-                  ? { label: t('campaigns.g_stat_cpc'), value: g.cpc_ceiling !== null ? f.money2.format(g.cpc_ceiling) : '—' }
-                  : { label: t('campaigns.g_stat_type'), value: t('campaigns.type_pmax') },
+                { label: t('campaigns.g_stat_type'), value: t(g.type === 'shopping' ? 'campaigns.g_type_shopping' : 'campaigns.g_type_performance_max') },
                 { label: t('campaigns.g_stat_budget'), value: g.budget.daily !== null ? f.money.format(g.budget.daily) : '—' },
               ].map(k => (
                 <div key={k.label} className="bg-white px-4 py-3">

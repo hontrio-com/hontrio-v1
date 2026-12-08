@@ -118,13 +118,8 @@ export function PlanTab({ plan, audit, running, currency, groupNames, f, onSaveS
           : t('campaigns.conversion_unverified_unknown'),
       hint: campaign.conversion.status === 'unverified' ? t(launchCheck, { platform: plan.platform.name }) : undefined,
     },
-    shopping ? {
-      label: t('campaigns.row_bidding'),
-      value: structure.cpc_ceiling !== null ? t('campaigns.bidding_clicks', { cpc: f.money2.format(structure.cpc_ceiling) }) : t('campaigns.bidding_clicks_no_cap'),
-      hint: structure.cpc_ceiling !== null
-        ? `${t(estimated ? 'campaigns.bidding_clicks_hint_prices' : 'campaigns.bidding_clicks_hint', { aov })}${structure.cpc_ceiling_low ? ` ${t('campaigns.bidding_cpc_low')}` : ''}`
-        : undefined,
-    } : {
+    // Shopping standard și Performance Max licitează la fel: pe valoarea vânzărilor, fără ROAS țintă
+    {
       label: t('campaigns.row_bidding'),
       value: t('campaigns.bidding_value'),
       hint: t('campaigns.bidding_value_hint'),

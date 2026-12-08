@@ -3,7 +3,7 @@ import { storedMessage } from '@/lib/i18n/stored'
 import { logError } from '@/lib/logger'
 import { billableUnitMicros, formatCustomerId, GoogleAdsApiError, mutate, type MutateOperation } from '@/lib/google/ads'
 import {
-  addNegativesOps, budgetOp, campaignStatusOp, endDateOp, endOfDay, listingBidMicros, normalizeItemId, pmaxListingOps, removeNodesOps, shoppingListingOps,
+  addNegativesOps, budgetOp, campaignStatusOp, endDateOp, endOfDay, listingBidMicros, normalizeItemId, pmaxListingOps, removeNodesOps, shoppingListingOps, valueBiddingOp,
   FINAL_URL_SUFFIX, MAX_LISTING_ITEMS, type NegativeKeyword,
 } from '@/lib/google/operations'
 import { campaignName, createCampaign, LaunchError, resolveTargeting, type Account } from '@/lib/google/launch'
@@ -66,7 +66,7 @@ export async function syncCampaignProducts(supabase: Supabase, token: string, ac
   if (!groupId) return null
 
   const nodes = await fetchListingNodes(token, acc, { type: c.type, group_id: groupId })
-  // La Shopping, unitățile incluse cer o ofertă: plafonul campaniei, multiplu de unitatea facturabilă a monedei
+  // La Shopping, unitățile incluse cer o ofertă (plafonul unei campanii vechi sau o unitate din monedă), multiplu de unitatea facturabilă
   const unit = c.type === 'shopping' && c.currency ? await billableUnitMicros(token, acc.customer_id, c.currency, acc.login_customer_id) : undefined
   const ops: MutateOperation[] = c.type === 'performance_max'
     ? [...removeNodesOps(nodes, 'assetGroupListingGroupFilterOperation'), ...pmaxListingOps(acc.customer_id, groupId, want.listing)]
@@ -173,6 +173,15 @@ export async function applyAction(ctx: ApplyContext, kind: ActionKind, campaignI
         }
       }
       // Arborii campaniilor se refac din planul nou
+      return params
+    }
+    case 'set_bidding': {
+      // Licitarea pe vânzări: o campanie Shopping lansată pe „Maximizează clicurile" trece pe „Maximizează valoarea
+      // conversiilor", fără ROAS țintă. Plafonul pe click nu mai are rost (la licitarea pe valoare Google nu-l permite)
+      const x = needCampaign()
+      if (x.type !== 'shopping') throw new ApplyError(storedMessage('sync.apply_invalid'))
+      await run(token, acc, [valueBiddingOp(acc.customer_id, x.google_campaign_id)])
+      await supabase.from('ad_campaigns').update({ cpc_ceiling: null, updated_at: now }).eq('id', x.id)
       return params
     }
     case 'graduate':
