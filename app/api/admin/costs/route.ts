@@ -4,6 +4,7 @@ import { authOptions } from '@/lib/auth/auth.config'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { getT } from '@/lib/i18n/server'
 import { logApiError } from '@/lib/logger'
+import { COUNTED_KINDS, DAILY_OPERATIONS } from '@/lib/google/quota'
 
 // =============================================
 // GET /api/admin/costs — costurile și consumul platformei:
@@ -15,8 +16,6 @@ import { logApiError } from '@/lib/logger'
 // =============================================
 
 const ROUTE = '/api/admin/costs'
-/** Limita zilnică de operații a accesului Basic la Google Ads API. */
-const BASIC_DAILY_OPERATIONS = 15_000
 
 export async function GET() {
   const t = await getT()
@@ -32,17 +31,20 @@ export async function GET() {
       supabase.from('cron_heartbeats').select('name, finished_at, ok, summary, duration_ms'),
     ])
     if (db.error) throw new Error(db.error.message)
-    const days = new Map<string, { day: string; operations: number; requests: number; errors: number; mutate: number }>()
+    const days = new Map<string, { day: string; operations: number; requests: number; errors: number; mutate: number; refused: number }>()
     for (const r of usage.data ?? []) {
-      const d = days.get(String(r.day)) ?? { day: String(r.day), operations: 0, requests: 0, errors: 0, mutate: 0 }
-      d.operations += Number(r.operations); d.requests += Number(r.requests); d.errors += Number(r.errors)
+      const d = days.get(String(r.day)) ?? { day: String(r.day), operations: 0, requests: 0, errors: 0, mutate: 0, refused: 0 }
+      d.requests += Number(r.requests); d.errors += Number(r.errors)
+      // O cerere refuzată pentru limită nu s-a aplicat: nu intră în operațiile zilei, se arată separat
+      if (COUNTED_KINDS.includes(String(r.kind))) d.operations += Number(r.operations)
+      else if (r.kind === 'refused') d.refused += Number(r.operations)
       if (r.kind === 'mutate') d.mutate += Number(r.operations)
       days.set(d.day, d)
     }
     const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles' }).format(new Date())
     return NextResponse.json({
       db: db.data,
-      api: { limit: BASIC_DAILY_OPERATIONS, today, days: [...days.values()] },
+      api: { limit: DAILY_OPERATIONS, today, days: [...days.values()] },
       runs: runs.data ?? [],
       crons: beats.data ?? [],
     })

@@ -6,16 +6,18 @@ import {
   type GoogleAdsErrorDetail, type MutateOperationResponse,
 } from '@/lib/google/ads'
 import { getAccessTokenForUser, googleAuthMessage, GoogleAuthError } from '@/lib/google/oauth'
+import { ensureRoom, hoursUntil, retryHours, QuotaWait } from '@/lib/google/quota'
+import { fetchBrandItems } from '@/lib/google/reporting'
 import {
   buildLaunchOperations, campaignStatusOp, endOfDay, euDeclarationOps, normalizeItemId, startOfDay, EXCLUDE_LABEL, FINAL_URL_SUFFIX, MAX_LISTING_ITEMS,
   type LaunchIds, type LaunchSpec, type ListingSpec,
 } from '@/lib/google/operations'
 import { logAction, notify } from '@/lib/ads/journal'
-import { CAMPAIGN_COLUMNS, merchantLabels, parseCampaign } from '@/lib/ads/listing'
+import { CAMPAIGN_COLUMNS, exactBrandListing, groupCoverage, groupItems, groupListing, listingSize, mainListing, merchantLabels, parseCampaign, type BrandRecipe } from '@/lib/ads/listing'
 import { syncMerchant } from '@/lib/merchant/sync'
 import type { PlanContext, PlanStore } from '@/lib/campaigns/context'
 import type { Plan } from '@/lib/campaigns/plan'
-import { accountBlockers } from '@/lib/campaigns/groups'
+import { accountBlockers, brandRule } from '@/lib/campaigns/groups'
 import type { AuditResult } from '@/lib/google/audit'
 
 // =============================================
@@ -146,8 +148,16 @@ async function findCreated(token: string, account: Account, spec: LaunchSpec): P
  */
 export async function createCampaign(token: string, account: Account, spec: LaunchSpec): Promise<LaunchIds> {
   const ops = buildLaunchOperations(spec)
-  const refused = (err: GoogleAdsApiError) =>
-    new LaunchError('google_error', storedMessage('sync.launch_google_error', { code: err.errorCode || String(err.httpStatus), detail: err.message.slice(0, 300) }), err.details)
+  const refused = (err: GoogleAdsApiError) => err.errorCode === 'quotaError.RESOURCE_EXHAUSTED'
+    ? new LaunchError('quota', storedMessage('sync.launch_quota_wait', { count: retryHours(err.message) }), err.details)
+    : new LaunchError('google_error', storedMessage('sync.launch_google_error', { code: err.errorCode || String(err.httpStatus), detail: err.message.slice(0, 300) }), err.details)
+  // O lansare mare (o grupă cu mii de produse) întreabă întâi dacă mai încape azi în limita zilnică a lui Google
+  try {
+    await ensureRoom(createAdminClient(), ops.length)
+  } catch (err) {
+    if (err instanceof QuotaWait) throw new LaunchError('quota', storedMessage('sync.launch_quota_wait', { count: hoursUntil(err.room.resetAt) }))
+    throw err
+  }
   if (ops.length <= CHECK_FIRST_MAX_OPS) {
     try {
       await mutate(token, account.customer_id, ops, { loginCustomerId: account.login_customer_id, validateOnly: true })
@@ -212,6 +222,29 @@ export function listingFromPlan(plan: Plan, labelIndex: number | null, taken: st
 function liveGroupItems(ctx: PlanContext): string[] {
   const live = new Set(ctx.groups.filter(g => g.status === 'live').map(g => g.id))
   return ctx.plan.offers.filter(o => o.item_id && live.has(ctx.assigned.get(o.offer_id) ?? '')).map(o => normalizeItemId(o.item_id!))
+}
+
+/** Brandurile grupelor pe branduri întregi care rulează (și ale grupei `launching`, care se lansează acum). */
+function liveBrands(ctx: PlanContext, launching: string | null = null): string[] {
+  const live = ctx.groups.filter(g => g.status === 'live' || g.id === launching)
+  return [...new Set(live.flatMap(g => brandRule(g.rules) ?? []))].sort()
+}
+
+/**
+ * Arborele campaniei principale la lansare: ca în listingFromPlan, iar cu grupe pe branduri întregi lansate,
+ * brandurile lor ies întregi, dacă arborele iese mai mic (aceeași regulă ca pilotul, mainListing). `taken` =
+ * produsele grupelor. `excluded` = tot ce iese din campanie (lista pe care pilotul o compară apoi).
+ */
+function mainLaunchListing(plan: Plan, labelIndex: number | null, taken: string[], brands: string[]): { listing: ListingSpec; excluded: string[]; recipe: BrandRecipe | null; key: string | null } {
+  const excluded = [...new Set([...plan.exclusions.item_ids, ...taken].map(normalizeItemId))].sort()
+  const base = listingFromPlan(plan, labelIndex, taken)
+  if (base.kind === 'exclude_label' || !brands.length) return { listing: base, excluded, recipe: null, key: null }
+  return { ...mainListing(plan, excluded, brands), excluded }
+}
+
+/** Arborele trimis: cel pe branduri se calculează cu brandurile din Google (o operație), ca la pilot. */
+async function sentListing(token: string, acc: Account, merchantId: string, planned: { listing: ListingSpec; recipe: BrandRecipe | null }): Promise<ListingSpec> {
+  return planned.recipe ? exactBrandListing(planned.recipe, await fetchBrandItems(token, acc, planned.recipe.brands, merchantId)) : planned.listing
 }
 
 type Fail = (reason: string, error: string, details?: GoogleAdsErrorDetail[]) => LaunchResult
@@ -359,9 +392,9 @@ export async function launchFromPlan(supabase: Supabase, userId: string, store: 
   if (live?.length) return failWith('already_active', storedMessage('sync.launch_already_active'))
 
   // Arborele de produse: excluderile planului și produsele grupelor lansate (au campaniile lor)
-  const listing = listingFromPlan(plan, store.merchant_label_index, liveGroupItems(ctx))
-  if (plan.structure.type === 'performance_max' && listing.kind === 'exclude_items' && listing.item_ids.length > MAX_LISTING_ITEMS) {
-    return failWith('too_many_exclusions', storedMessage('sync.launch_too_many_exclusions', { count: listing.item_ids.length }))
+  const planned = mainLaunchListing(plan, store.merchant_label_index, liveGroupItems(ctx), liveBrands(ctx))
+  if (plan.structure.type === 'performance_max' && listingSize(planned.listing) > MAX_LISTING_ITEMS) {
+    return failWith('too_many_exclusions', storedMessage('sync.launch_too_many_exclusions', { count: listingSize(planned.listing) }))
   }
 
   const token = await tokenFor(userId)
@@ -375,6 +408,7 @@ export async function launchFromPlan(supabase: Supabase, userId: string, store: 
     await declareEu(s, a.eu_undeclared)
 
     // 2. Eticheta Hontrio în Merchant Center, dacă arborele filtrează după ea (aceeași regulă ca pilotul)
+    const listing = await sentListing(token, acc, merchantId, planned)
     if (listing.kind === 'exclude_label') {
       const { data: rows } = await supabase.from('ad_campaigns').select(CAMPAIGN_COLUMNS)
         .eq('store_id', store.id).in('status', ['active', 'paused']).not('google_campaign_id', 'is', null)
@@ -433,7 +467,8 @@ export async function launchFromPlan(supabase: Supabase, userId: string, store: 
       target_roas: null,
       // Fără plafon pe click: campaniile licitează pe valoarea vânzărilor
       cpc_ceiling: null,
-      excluded_item_ids: listing.kind === 'exclude_items' ? listing.item_ids : [],
+      excluded_item_ids: planned.excluded,
+      listing_key: planned.key,
       loss_check_from: now,
       budget_changed_at: now,
     })
@@ -492,9 +527,9 @@ export async function launchGroup(supabase: Supabase, userId: string, store: Pla
 
   // Campania principală Performance Max trebuie să poată lăsa afară și produsele grupei (cel mult 1.000 de noduri)
   const { data: mains } = await supabase.from('ad_campaigns').select('type').eq('store_id', store.id).in('status', ['active', 'paused']).is('product_group_id', null).is('included_item_ids', null)
-  const afterLaunch = listingFromPlan(plan, store.merchant_label_index, [...liveGroupItems(ctx), ...gp.item_ids])
-  if ((mains ?? []).some(m => m.type === 'performance_max') && afterLaunch.kind === 'exclude_items' && afterLaunch.item_ids.length > MAX_LISTING_ITEMS) {
-    return failWith('too_many_exclusions', storedMessage('sync.launch_too_many_exclusions', { count: afterLaunch.item_ids.length }))
+  const afterLaunch = mainLaunchListing(plan, store.merchant_label_index, [...liveGroupItems(ctx), ...groupItems(plan, ctx.assigned, group.id)], liveBrands(ctx, group.id)).listing
+  if ((mains ?? []).some(m => m.type === 'performance_max') && listingSize(afterLaunch) > MAX_LISTING_ITEMS) {
+    return failWith('too_many_exclusions', storedMessage('sync.launch_too_many_exclusions', { count: listingSize(afterLaunch) }))
   }
 
   const token = await tokenFor(userId)
@@ -513,7 +548,13 @@ export async function launchGroup(supabase: Supabase, userId: string, store: Pla
     const targeting = await resolveTargeting(token, acc, country, plan.campaign.language)
     const kind = gp.type
     const name = campaignName(kind, store.store_name, group.name)
-    const items = gp.item_ids.map(normalizeItemId)
+    // O grupă pe branduri întregi filtrează după brand: câteva noduri în loc de unul pe produs. Arborele ei acoperă
+    // produsele pe care le pune și pilotul (și pe cele fără stoc acum), ca prima lui trecere să nu mai aibă ce schimba
+    const brands = brandRule(group.rules)
+    const byBrand = brands ? groupListing(plan, groupCoverage(plan, ctx.assigned, group.id), brands) : null
+    const planned = byBrand?.recipe ? byBrand : groupListing(plan, gp.item_ids.map(normalizeItemId), null)
+    const items = planned.recipe ? planned.recipe.items : gp.item_ids.map(normalizeItemId)
+    const listing = await sentListing(token, acc, merchantId, planned)
     // Pornește azi sau la începutul perioadei; se oprește singură la sfârșitul ei
     const later = group.starts_on && group.starts_on > ctx.today ? group.starts_on : null
     const common = {
@@ -525,7 +566,7 @@ export async function launchGroup(supabase: Supabase, userId: string, store: Pla
       billableUnitMicros: unit,
       geoTargetConstant: targeting.geo,
       finalUrlSuffix: FINAL_URL_SUFFIX,
-      listing: { kind: 'include_items', item_ids: items } as ListingSpec,
+      listing,
       negatives: plan.structure.brand_negatives.map(text => ({ text, match: 'PHRASE' as const })),
       startDateTime: later ? startOfDay(later) : null,
       endDateTime: group.ends_on ? endOfDay(group.ends_on) : null,
@@ -561,6 +602,7 @@ export async function launchGroup(supabase: Supabase, userId: string, store: Pla
       cpc_ceiling: null,
       included_item_ids: items,
       excluded_item_ids: [],
+      listing_key: planned.key,
       loss_check_from: start,
       budget_changed_at: start,
     })

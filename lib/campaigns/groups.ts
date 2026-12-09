@@ -118,6 +118,26 @@ export function isEmptyRules(r: GroupRules): boolean {
 
 const norm = (s: string) => s.trim().toLocaleLowerCase('ro')
 
+/**
+ * Brandurile unei grupe care cere doar branduri întregi (fără categorie, preț, reducere sau produse adăugate de
+ * mână; cele scoase de mână devin excepții), cu litere mici, cum le arată Google. Campania ei poate filtra
+ * după brand, cu câteva noduri în loc de unul pe produs. null = grupa are și alte reguli.
+ */
+export function brandRule(r: GroupRules): string[] | null {
+  if (!r.brands.length || r.categories.length || r.price_min !== null || r.price_max !== null || r.on_sale || r.include.length) return null
+  return [...new Set(r.brands.map(norm).filter(Boolean))].sort()
+}
+
+/** Grupele pe branduri întregi: grupa → brandurile ei (vezi brandRule). */
+export function brandGroups(groups: Pick<ProductGroup, 'id' | 'rules'>[]): Map<string, string[]> {
+  const out = new Map<string, string[]>()
+  for (const g of groups) {
+    const brands = brandRule(g.rules)
+    if (brands?.length) out.set(g.id, brands)
+  }
+  return out
+}
+
 /** Ce trebuie să știe o grupă despre o ofertă. */
 export type GroupOffer = Pick<PlanOffer, 'offer_id' | 'category' | 'brand' | 'price' | 'on_sale'>
 

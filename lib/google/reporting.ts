@@ -148,33 +148,74 @@ export async function fetchCampaignStates(token: string, acc: Account, ids: stri
   }))
 }
 
+/**
+ * Produsele pe care Google le pune sub brandurile date, cum le vede în Merchant Center (ID → brand, cu litere
+ * mici): după ele se calculează arborele pe branduri trimis (exactBrandListing). O singură operație, oricâte
+ * pagini. `merchantId` = doar produsele contului Merchant Center al campaniei.
+ */
+export async function fetchBrandItems(token: string, acc: Account, brands: string[], merchantId: string | null): Promise<Map<string, string>> {
+  const out = new Map<string, string>()
+  if (!brands.length) return out
+  // Șirurile GAQL stau între apostrofuri; apostroful și backslash-ul din brand se scapă cu backslash
+  const list = brands.map(b => `'${b.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`).join(', ')
+  // i18n-ignore: interogare tehnică (GAQL / Merchant Reports)
+  const rows = await search<{ shoppingProduct?: { itemId?: string; brand?: string; merchantCenterId?: string } }>(token, acc.customer_id, `
+    SELECT shopping_product.item_id, shopping_product.brand, shopping_product.merchant_center_id
+    FROM shopping_product
+    WHERE shopping_product.brand IN (${list})`, acc.login_customer_id)
+  for (const r of rows) {
+    const p = r.shoppingProduct
+    if (!p?.itemId || !p.brand) continue
+    if (merchantId && p.merchantCenterId && String(p.merchantCenterId) !== String(merchantId)) continue
+    out.set(normalizeItemId(p.itemId), p.brand.trim().toLowerCase())
+  }
+  return out
+}
+
 /** Nodurile existente ale arborelui de produse (ca să-l refacem întreg). */
 export async function fetchListingNodes(token: string, acc: Account, campaign: { type: 'shopping' | 'performance_max'; group_id: string }) {
   if (!/^\d+$/.test(campaign.group_id)) return []
-  // Produsul unității, ca pilotul să schimbe doar unitățile care s-au schimbat (vezi listingChangeOps)
-  const itemOf = (caseValue?: { productItemId?: { value?: string } }) => caseValue?.productItemId?.value ? normalizeItemId(caseValue.productItemId.value) : null
+  // Produsul unității, ca pilotul să schimbe doar unitățile care s-au schimbat (vezi listingChangeOps), și după
+  // ce se împarte fiecare nod (brand, ID, etichetă), ca arborele pe branduri să se recunoască (brandsChangeOps)
+  const itemOf = (caseValue?: CaseValue) => caseValue?.productItemId?.value ? normalizeItemId(caseValue.productItemId.value) : null
+  const shape = (caseValue?: CaseValue): Pick<ExistingNode, 'dim' | 'value'> => {
+    if (!caseValue) return { dim: null, value: null }
+    if (caseValue.productBrand) return { dim: 'brand', value: caseValue.productBrand.value ? caseValue.productBrand.value.trim().toLowerCase() : null }
+    if (caseValue.productItemId) return { dim: 'item', value: itemOf(caseValue) }
+    if (caseValue.productCustomAttribute) return { dim: 'label', value: caseValue.productCustomAttribute.value ?? null }
+    return { dim: 'other', value: null }
+  }
   if (campaign.type === 'performance_max') {
     // i18n-ignore: interogare tehnică (GAQL / Merchant Reports)
-    const rows = await search<{ assetGroupListingGroupFilter?: { resourceName?: string; parentListingGroupFilter?: string; type?: string; caseValue?: { productItemId?: { value?: string } } } }>(token, acc.customer_id, `
+    const rows = await search<{ assetGroupListingGroupFilter?: { resourceName?: string; parentListingGroupFilter?: string; type?: string; caseValue?: CaseValue } }>(token, acc.customer_id, `
       SELECT asset_group_listing_group_filter.resource_name, asset_group_listing_group_filter.parent_listing_group_filter,
-        asset_group_listing_group_filter.type, asset_group_listing_group_filter.case_value.product_item_id.value
+        asset_group_listing_group_filter.type, asset_group_listing_group_filter.case_value.product_item_id.value,
+        asset_group_listing_group_filter.case_value.product_brand.value, asset_group_listing_group_filter.case_value.product_custom_attribute.value
       FROM asset_group_listing_group_filter
       WHERE asset_group.id = ${campaign.group_id}`, acc.login_customer_id)
     return rows.filter(r => r.assetGroupListingGroupFilter?.resourceName).map((r): ExistingNode => {
       const f = r.assetGroupListingGroupFilter!
       const kind = f.type === 'SUBDIVISION' ? 'subdivision' : f.type === 'UNIT_INCLUDED' ? 'included' : f.type === 'UNIT_EXCLUDED' ? 'excluded' : null
-      return { resourceName: f.resourceName!, parent: f.parentListingGroupFilter ?? null, kind, itemId: itemOf(f.caseValue) }
+      return { resourceName: f.resourceName!, parent: f.parentListingGroupFilter ?? null, kind, itemId: itemOf(f.caseValue), ...shape(f.caseValue) }
     })
   }
   // i18n-ignore: interogare tehnică (GAQL / Merchant Reports)
-  const rows = await search<{ adGroupCriterion?: { resourceName?: string; negative?: boolean; listingGroup?: { type?: string; parentAdGroupCriterion?: string; caseValue?: { productItemId?: { value?: string } } } } }>(token, acc.customer_id, `
+  const rows = await search<{ adGroupCriterion?: { resourceName?: string; negative?: boolean; listingGroup?: { type?: string; parentAdGroupCriterion?: string; caseValue?: CaseValue } } }>(token, acc.customer_id, `
     SELECT ad_group_criterion.resource_name, ad_group_criterion.negative, ad_group_criterion.listing_group.type,
-      ad_group_criterion.listing_group.parent_ad_group_criterion, ad_group_criterion.listing_group.case_value.product_item_id.value
+      ad_group_criterion.listing_group.parent_ad_group_criterion, ad_group_criterion.listing_group.case_value.product_item_id.value,
+      ad_group_criterion.listing_group.case_value.product_brand.value, ad_group_criterion.listing_group.case_value.product_custom_attribute.value
     FROM ad_group_criterion
     WHERE ad_group.id = ${campaign.group_id} AND ad_group_criterion.type = 'LISTING_GROUP' AND ad_group_criterion.status != 'REMOVED'`, acc.login_customer_id)
   return rows.filter(r => r.adGroupCriterion?.resourceName).map((r): ExistingNode => {
     const c = r.adGroupCriterion!
     const kind = c.listingGroup?.type === 'SUBDIVISION' ? 'subdivision' : c.listingGroup?.type === 'UNIT' ? (c.negative ? 'excluded' : 'included') : null
-    return { resourceName: c.resourceName!, parent: c.listingGroup?.parentAdGroupCriterion ?? null, kind, itemId: itemOf(c.listingGroup?.caseValue) }
+    return { resourceName: c.resourceName!, parent: c.listingGroup?.parentAdGroupCriterion ?? null, kind, itemId: itemOf(c.listingGroup?.caseValue), ...shape(c.listingGroup?.caseValue) }
   })
+}
+
+/** Valoarea după care se împarte un nod, cum o întoarce Google (un câmp gol = „restul" dimensiunii). */
+type CaseValue = {
+  productItemId?: { value?: string }
+  productBrand?: { value?: string }
+  productCustomAttribute?: { value?: string; index?: string }
 }

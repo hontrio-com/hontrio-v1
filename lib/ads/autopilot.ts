@@ -1,7 +1,8 @@
 import { createAdminClient } from '@/lib/supabase/admin'
 import { storedMessage } from '@/lib/i18n/stored'
-import { logError } from '@/lib/logger'
+import { logError, logWarn } from '@/lib/logger'
 import { formatCustomerId, GoogleAdsApiError } from '@/lib/google/ads'
+import { QuotaWait } from '@/lib/google/quota'
 import { storeAdsAccount } from '@/lib/google/accounts'
 import { getAccessTokenForUser, googleAuthMessage, GoogleAuthError } from '@/lib/google/oauth'
 import { normalizeItemId, MAX_LISTING_ITEMS } from '@/lib/google/operations'
@@ -19,6 +20,7 @@ import { readAll } from '@/lib/ads/read-all'
 import { addDays, dayStr, daysBetween, isTransientGoogleError, refreshFrom, todayWindow, DAY_MS, MISSED_PASS_MS, PROPOSAL_TTL_DAYS } from '@/lib/ads/schedule'
 import { alertBudgetSpent, alertLossStop, alertPilotBlocked, alertProposals, alertProtectionFailed } from '@/lib/ads/alerts'
 import { loadPlanContext, planReadErrors, STORE_PLAN_COLUMNS, type PlanContext, type PlanStore } from '@/lib/campaigns/context'
+import { brandGroups } from '@/lib/campaigns/groups'
 import { brandTerms } from '@/lib/campaigns/plan'
 import { readLossLimits, writeLossLimits } from '@/lib/campaigns/plan-cache'
 import { syncMerchant, type MerchantLabels } from '@/lib/merchant/sync'
@@ -92,10 +94,12 @@ export async function reconcileProducts(env: ApplyEnv): Promise<number> {
   let changed = 0
   const running = env.campaigns.filter(x => (x.status === 'active' || x.status === 'paused') && inAccount(x, env.acc.customer_id))
   const ordered = [...running.filter(c => c.product_group_id), ...running.filter(c => !c.product_group_id)]
+  // Grupele pe branduri întregi: campaniile lor, și cea principală, filtrează după brand (câteva noduri, nu mii)
+  const brands = brandGroups(env.ctx.groups)
   for (const c of ordered) {
     const members = c.product_group_id ? groupItems(env.ctx.plan, env.ctx.assigned, c.product_group_id) : null
     try {
-      const r = await syncCampaignProducts(env.supabase, env.token, env.acc, c, env.ctx.plan, env.campaigns, env.store.merchant_label_index, members)
+      const r = await syncCampaignProducts(env.supabase, env.token, env.acc, c, env.ctx.plan, env.campaigns, env.store.merchant_label_index, members, brands)
       if (!r) continue
       changed++
       // Campaniile de după văd lista nouă
@@ -108,6 +112,11 @@ export async function reconcileProducts(env: ApplyEnv): Promise<number> {
           : storedMessage('campaigns.reason_sync_products', { count: r.excluded.length }),
       })
     } catch (err) {
+      // Nu mai încape azi în limita zilnică a lui Google: arborele rămâne cum este, iar trecerea următoare îl pune la zi
+      if (err instanceof QuotaWait) {
+        logWarn('autopilot', 'Arborele de produse rămâne pe trecerea următoare (limita zilnică Google Ads)', { storeId: env.store.id, campaignId: c.id, operations: err.needed, left: err.room.left })
+        continue
+      }
       if (!(err instanceof ApplyError)) throw err
       await logAction(env.supabase, { user_id: env.store.user_id, store_id: env.store.id, ad_campaign_id: c.id, kind: 'sync_products', status: 'failed', source: 'autopilot', error: err.stored })
     }
@@ -551,10 +560,11 @@ export async function refreshToday(storeId: string): Promise<string> {
   // Pe produs (fișa campaniei), doar ieri și azi: zilele mai vechi le citește trecerea zilnică
   const productFrom = addDays(dayStr(new Date(nowMs)), -1) > from ? addDays(dayStr(new Date(nowMs)), -1) : from
   let days: CampaignDay[]
-  let products: ProductDay[]
+  let products: ProductDay[] | null = null
   try {
     days = await fetchCampaignDays(token, acc, from, to)
-    products = await fetchProductDays(token, acc, productFrom, to)
+    // Pe produs, doar când s-a mișcat ceva la campanii în zilele acelea (altfel ar fi o operație Google irosită)
+    if (await campaignDaysChanged(supabase, storeId, days, productFrom, to)) products = await fetchProductDays(token, acc, productFrom, to)
   } catch (err) {
     if (!(err instanceof GoogleAdsApiError)) throw err
     logError('autopilot', 'Cifrele de azi nu s-au putut citi', { storeId, code: err.errorCode, error: err.message })
@@ -562,12 +572,42 @@ export async function refreshToday(storeId: string): Promise<string> {
   }
   const syncedAt = new Date(nowMs).toISOString()
   await saveCampaignDays(supabase, storeId, acc, days, syncedAt)
-  await saveProductDays(supabase, storeId, products)
+  if (products) await saveProductDays(supabase, storeId, products)
   await supabase.from('stores').update({ ads_today_at: syncedAt }).eq('id', storeId)
   // Oprirea de siguranță și pe ziua de azi, cu cheltuiala de până acum (§5)
   const stopped = await todayLossStops(supabase, store, acc, nowMs)
   // i18n-ignore: rezumat tehnic pentru jurnalul cronului
-  return `ok days=${days.length} products=${products.length}${stopped ? ` stopped=${stopped}` : ''}`
+  return `ok days=${days.length} products=${products ? products.length : 'same'}${stopped ? ` stopped=${stopped}` : ''}`
+}
+
+/**
+ * S-a schimbat ceva la campanii în zilele [from, to] față de ce ține baza? Cifrele pe produs se adună în cele
+ * ale campaniei, deci fără nicio afișare, clic, cost sau conversie nouă nici ele nu s-au schimbat, iar citirea
+ * lor ar fi o operație Google irosită (noaptea, de pildă). Comparația este la cent, cum le ține baza.
+ */
+export async function campaignDaysChanged(supabase: Supabase, storeId: string, days: CampaignDay[], from: string, to: string): Promise<boolean> {
+  const { data, error } = await supabase.from('ad_metrics_daily')
+    .select('google_campaign_id, date, cost, clicks, impressions, conversions, conversions_value')
+    .eq('store_id', storeId).gte('date', from).lte('date', to)
+  if (error) return true
+  return daysDiffer((data ?? []).map(r => ({
+    campaign_id: String(r.google_campaign_id), date: String(r.date), cost: Number(r.cost), clicks: Number(r.clicks),
+    impressions: Number(r.impressions), conversions: Number(r.conversions), value: Number(r.conversions_value),
+  })), days.filter(d => d.date >= from && d.date <= to))
+}
+
+type DayFigures = Pick<CampaignDay, 'campaign_id' | 'date' | 'cost' | 'clicks' | 'impressions' | 'conversions' | 'value'>
+
+/** Două liste de zile pe campanie diferă (alt set de zile sau alte cifre, la cent)? */
+export function daysDiffer(stored: DayFigures[], fresh: DayFigures[]): boolean {
+  if (stored.length !== fresh.length) return true
+  const cents = (n: number) => Math.round(n * 100)
+  const byKey = new Map(stored.map(s => [`${s.campaign_id}|${s.date}`, s]))
+  return fresh.some(d => {
+    const s = byKey.get(`${d.campaign_id}|${d.date}`)
+    return !s || cents(s.cost) !== cents(d.cost) || s.clicks !== d.clicks || s.impressions !== d.impressions
+      || cents(s.conversions) !== cents(d.conversions) || cents(s.value) !== cents(d.value)
+  })
 }
 
 /** Fereastra opririi de siguranță a fiecărei campanii, de la lansare sau ultima repornire până în ziua `to`, cu vânzările din magazin. */
@@ -835,7 +875,7 @@ async function campaignInputs(supabase: Supabase, store: PlanStore, ctx: PlanCon
     // Campania unei grupe: oprirea de siguranță din comanda medie a produselor ei (§13)
     if (c.product_group_id && groupLimit.has(c.product_group_id)) opt.loss_limit = groupLimit.get(c.product_group_id)!
     // Performance Max duce cel mult 1.000 de filtre pe grup: altfel pornirea rămâne pornire
-    if (c.stage === 'starter') opt.can_graduate = listingSize(graduateListing(c, ctx.plan, campaigns, store.merchant_label_index, ctx.assigned).listing) <= MAX_LISTING_ITEMS
+    if (c.stage === 'starter') opt.can_graduate = listingSize(graduateListing(c, ctx.plan, campaigns, store.merchant_label_index, ctx.assigned, brandGroups(ctx.groups)).listing) <= MAX_LISTING_ITEMS
     return opt
   })
 }

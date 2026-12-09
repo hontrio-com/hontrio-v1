@@ -107,6 +107,8 @@
   "launch_save_failed_paused": "The campaign was created in Google Ads (ID {{campaign}}) but couldn't be saved in Hontrio, so we paused it. You can launch again.",
   "launch_save_failed_running": "The campaign was created in Google Ads (ID {{campaign}}) but couldn't be saved in Hontrio or paused. Stop it in Google Ads and contact support.",
   "launch_unknown_outcome": "Google did not confirm that the campaign was created. Check in Google Ads whether the campaign \"{{name}}\" exists before launching again.",
+  "launch_quota_wait_one": "Google Ads accepts a limited number of changes from Hontrio each day, and too few are left today for this campaign. Try again in an hour.",
+  "launch_quota_wait_other": "Google Ads accepts a limited number of changes from Hontrio each day, and too few are left today for this campaign. Try again in {{count}} hours.",
   "launch_stopped": "The launch stopped because of an error. Check in Google Ads whether a new campaign exists before launching again.",
   "merchant_google_missing": "The Google account isn't connected, so Hontrio can't read Merchant Center.",
   "merchant_denied": "The connected Google account has no access to Merchant Center {{merchant}}. Use the Google account that manages Merchant Center. ({{detail}})",

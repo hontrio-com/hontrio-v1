@@ -958,5 +958,9 @@
   "audit_action_flag_delete": "Feature deleted",
   "att_kind_app_error_one": "Server error, seen once",
   "att_kind_app_error_other": "Server error, seen {{count}} times",
+  "att_kind_api_quota_high": "Google Ads API daily limit {{count}}% used",
+  "att_kind_api_quota_critical": "Google Ads API daily limit nearly reached, {{count}}%",
+  "att_kind_api_quota_refused": "Google Ads API refused requests today because of the daily limit",
+  "att_api_quota_detail": "{{used}} of {{limit}} operations today. Google resets the limit at midnight Pacific time.",
   "costs_mb_col": "MB"
 }

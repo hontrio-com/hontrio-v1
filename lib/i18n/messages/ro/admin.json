@@ -996,5 +996,9 @@
   "att_kind_app_error_one": "Eroare de server, apărută o dată",
   "att_kind_app_error_few": "Eroare de server, apărută de {{count}} ori",
   "att_kind_app_error_other": "Eroare de server, apărută de {{count}} de ori",
+  "att_kind_api_quota_high": "Limita zilnică Google Ads API este folosită {{count}}%",
+  "att_kind_api_quota_critical": "Limita zilnică Google Ads API este aproape atinsă, {{count}}%",
+  "att_kind_api_quota_refused": "Google Ads API a refuzat azi cereri din cauza limitei zilnice",
+  "att_api_quota_detail": "{{used}} din {{limit}} de operații azi. Google reface limita la miezul nopții, ora Pacificului.",
   "costs_mb_col": "MB"
 }

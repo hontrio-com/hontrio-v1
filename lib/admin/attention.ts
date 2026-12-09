@@ -1,5 +1,7 @@
 import type { createAdminClient } from '@/lib/supabase/admin'
 import { todayRo } from '@/lib/billing/schedule'
+import { storedMessage } from '@/lib/i18n/stored'
+import { usedToday, DAILY_OPERATIONS } from '@/lib/google/quota'
 import { globalPilotPause } from './pilot-pause'
 
 // =============================================
@@ -20,6 +22,7 @@ export type AttentionKind =
   | 'pilot_paused_all' | 'store_revoked' | 'store_unreachable' | 'store_stale' | 'google_revoked' | 'google_error'
   | 'no_ads_account' | 'no_merchant' | 'pilot_error' | 'invoice_overdue' | 'billing_suspended'
   | 'ticket_waiting' | 'account_suspended' | 'account_pilot_paused' | 'no_store' | 'app_error'
+  | 'api_quota_high' | 'api_quota_critical' | 'api_quota_refused'
 
 export type AttentionItem = {
   /** Unic și stabil (alertele țin minte ce au trimis după el). */
@@ -44,7 +47,7 @@ const DAY = 24 * HOUR
 const RANK: Record<Severity, number> = { critical: 0, warning: 1, info: 2 }
 
 export async function attentionItems(supabase: Supabase, nowMs: number = Date.now()): Promise<AttentionItem[]> {
-  const [pause, usersRes, storesRes, connRes, ticketsRes, overdueRes, errorsRes] = await Promise.all([
+  const [pause, usersRes, storesRes, connRes, ticketsRes, overdueRes, errorsRes, quota] = await Promise.all([
     globalPilotPause(supabase),
     supabase.from('users').select('id, email, name, role, created_at, email_verified_at, suspended_at, suspended_reason, autopilot_paused_at, autopilot_paused_reason'),
     supabase.from('stores').select('id, user_id, platform, store_name, store_url, connection_status, last_sync_at, last_error, sync_failures, google_ads_customer_id, merchant_center_id, ads_sync_error, ads_synced_at, billing_suspended_at, created_at'),
@@ -55,6 +58,7 @@ export async function attentionItems(supabase: Supabase, nowMs: number = Date.no
     // mică, o eroare ieșea din listă când alta o depășea la număr, iar alerta ei părea rezolvată, apoi nouă.
     supabase.from('error_events').select('fingerprint, route, message, count, last_seen_at').is('resolved_at', null)
       .gte('last_seen_at', new Date(nowMs - DAY).toISOString()).order('count', { ascending: false }).order('fingerprint').limit(50),
+    usedToday(supabase, new Date(nowMs)).catch(() => null),
   ])
   for (const res of [usersRes, storesRes, connRes, ticketsRes, overdueRes]) if (res.error) throw new Error(res.error.message)
 
@@ -134,6 +138,17 @@ export async function attentionItems(supabase: Supabase, nowMs: number = Date.no
   for (const e of errorsRes.data ?? []) {
     items.push({ key: `app_error:${e.fingerprint}`, severity: 'warning', kind: 'app_error', user_id: null, user_label: null,
       store_label: String(e.route), since: e.last_seen_at as string | null, detail: String(e.message), count: Number(e.count), href: '/admin/errors' })
+  }
+
+  // Limita zilnică Google Ads API, comună pentru toți clienții (lib/google/quota.ts). Pragurile se adună: la 90%
+  // rămâne și cea de 70%, ca trecerea la critic să nu trimită o „rezolvare" falsă. Toate se rezolvă când Google
+  // reface limita, la miezul nopții în Pacific.
+  if (quota) {
+    const percent = Math.floor((quota.used / DAILY_OPERATIONS) * 100)
+    const base = { user_id: null, user_label: null, since: null, detail: storedMessage('admin.att_api_quota_detail', { used: quota.used, limit: DAILY_OPERATIONS }), count: percent, href: '/admin/costs' }
+    if (percent >= 70) items.push({ ...base, key: 'api_quota_high', severity: 'warning', kind: 'api_quota_high' })
+    if (percent >= 90) items.push({ ...base, key: 'api_quota_critical', severity: 'critical', kind: 'api_quota_critical' })
+    if (quota.refused > 0) items.push({ ...base, key: 'api_quota_refused', severity: 'critical', kind: 'api_quota_refused' })
   }
 
   return items.sort((a, b) => RANK[a.severity] - RANK[b.severity] || (Date.parse(a.since ?? '') || 0) - (Date.parse(b.since ?? '') || 0))

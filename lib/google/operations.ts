@@ -18,13 +18,24 @@ const CAMPAIGN = '-2'
 const GROUP = '-3'
 const FIRST_NODE = -4
 
-/** Ce produse intră: totul, o listă de ID-uri sau o etichetă pusă de Hontrio în Merchant Center. */
+/**
+ * Un brand din arborele pe branduri (cu litere mici, cum îl arată Google): produsele lui intră sau nu
+ * (`include`), iar cele din `flip` au starea opusă (ID-ul din Merchant Center, cu litere mici).
+ */
+export type BrandNode = { brand: string; include: boolean; flip: string[] }
+
+/** Ce produse intră: totul, o listă de ID-uri, o etichetă pusă de Hontrio în Merchant Center sau branduri întregi. */
 export type ListingSpec =
   | { kind: 'all' }
   | { kind: 'exclude_items'; item_ids: string[] }
   | { kind: 'include_items'; item_ids: string[] }
   | { kind: 'exclude_label'; index: number; value: string }
   | { kind: 'include_label'; index: number; value: string }
+  /**
+   * Arborele pe branduri: o grupă „toate produsele ARDON" are câteva noduri în loc de mii (câte unul pe produs).
+   * `brands` = brandurile cu nodul lor; `rest` = celelalte branduri. Excepțiile stau sub brand, pe ID.
+   */
+  | { kind: 'brands'; brands: BrandNode[]; rest: { include: boolean; flip: string[] } }
 
 /** Filtre pe grup la Performance Max (limita Google: 1.000, cu rădăcina și „restul"). */
 export const MAX_LISTING_ITEMS = 990
@@ -133,6 +144,23 @@ function listingNodes(listing: ListingSpec, root: string, nextId: () => string):
     return nodes
   }
   nodes.push({ id: root, parent: null, type: 'SUBDIVISION', included: true })
+  if (listing.kind === 'brands') {
+    // Rădăcina se împarte pe brand; un brand cu excepții se împarte mai departe pe ID, cu „restul" lui la sfârșit
+    const branch = (caseValue: Record<string, unknown>, include: boolean, flip: string[]) => {
+      const items = [...new Set(flip.map(normalizeItemId))]
+      if (!items.length) {
+        nodes.push({ id: nextId(), parent: root, type: 'UNIT', included: include, caseValue })
+        return
+      }
+      const sub = nextId()
+      nodes.push({ id: sub, parent: root, type: 'SUBDIVISION', included: include, caseValue })
+      for (const item of items) nodes.push({ id: nextId(), parent: sub, type: 'UNIT', included: !include, caseValue: { productItemId: { value: item } } })
+      nodes.push({ id: nextId(), parent: sub, type: 'UNIT', included: include, caseValue: { productItemId: {} } })
+    }
+    for (const b of listing.brands) branch({ productBrand: { value: b.brand } }, b.include, b.flip)
+    branch({ productBrand: {} }, listing.rest.include, listing.rest.flip)
+    return nodes
+  }
   if (listing.kind === 'exclude_items' || listing.kind === 'include_items') {
     const include = listing.kind === 'include_items'
     for (const item of [...new Set(listing.item_ids.map(normalizeItemId))]) {
@@ -409,6 +437,10 @@ export type ExistingNode = {
   kind?: 'subdivision' | 'included' | 'excluded' | null
   /** ID-ul produsului pe o unitate, cu litere mici; null = fără produs („restul", sau altă împărțire). */
   itemId?: string | null
+  /** După ce împarte părintele nodul acesta: brand, ID, etichetă; null = rădăcina; lipsă = necunoscut. */
+  dim?: 'brand' | 'item' | 'label' | 'other' | null
+  /** Valoarea nodului (brandul sau ID-ul, cu litere mici); null = „restul" dimensiunii. */
+  value?: string | null
 }
 
 /**
@@ -442,6 +474,8 @@ export function listingChangeOps(
   const include = listing.kind === 'include_items'
   const units = nodes.filter(n => n.parent !== null)
   if (units.some(n => n.parent !== root)) return null
+  // Un arbore împărțit pe altceva decât ID (branduri, etichetă) nu are forma listei: se reface
+  if (units.some(n => n.dim && n.dim !== 'item')) return null
   const rest = units.filter(n => !n.itemId)
   const items = units.filter(n => n.itemId)
   // Fără niciun produs în arbore nu se vede după ce e împărțit: se reface (e mic)
@@ -488,6 +522,161 @@ export function listingChangeOps(
  * înaintea părinților), apoi se creează cel nou. Tipul nodului e imuabil, deci
  * „totul" nu poate deveni „totul minus ceva" altfel.
  */
+/**
+ * Ștergerea arborelui vechi la o refacere. La Shopping ajunge rădăcina: Google șterge singur tot ce este sub ea
+ * (verificat cu validateOnly pe campania Howard, 9 dec. 2026), deci refacerea costă 1 + arborele nou, nu dublu.
+ * La Performance Max, și când arborele nu are o singură rădăcină, nodurile se șterg unul câte unul, de jos în sus.
+ */
+export function removeTreeOps(nodes: ExistingNode[], type: 'shopping' | 'performance_max'): MutateOperation[] {
+  const roots = nodes.filter(n => !n.parent)
+  if (type === 'shopping' && roots.length === 1) return [{ adGroupCriterionOperation: { remove: roots[0].resourceName } }]
+  return removeNodesOps(nodes, type === 'shopping' ? 'adGroupCriterionOperation' : 'assetGroupListingGroupFilterOperation')
+}
+
+/** Câte noduri are arborele unei liste: rădăcina, câte o unitate pe produs și „restul" (cu o etichetă: 3; totul: 1). */
+export function treeSize(listing: ListingSpec): number {
+  if (listing.kind === 'all') return 1
+  if (listing.kind === 'include_items' || listing.kind === 'exclude_items') return listing.item_ids.length ? listing.item_ids.length + 2 : 1
+  if (listing.kind === 'brands') {
+    const branch = (flip: string[]) => (flip.length ? flip.length + 2 : 1)
+    return 1 + listing.brands.reduce((n, b) => n + branch(b.flip), 0) + branch(listing.rest.flip)
+  }
+  return 3
+}
+
+/**
+ * Prima parte a unui arbore prea mare pentru o singură cerere (Google primește cel mult 10.000 de operații
+ * într-o cerere): aceeași listă, cu primele `max` produse (la branduri, primele excepții, în ordine).
+ * Restul se adaugă apoi ca diferență (listingChangeOps).
+ */
+export function firstPart(listing: ListingSpec, max: number = OPS_PER_REQUEST - 10): ListingSpec {
+  if ((listing.kind === 'include_items' || listing.kind === 'exclude_items') && listing.item_ids.length > max) {
+    return { ...listing, item_ids: listing.item_ids.slice(0, max) }
+  }
+  if (listing.kind === 'brands' && treeSize(listing) > max) {
+    // Forma rămâne aceeași (un brand cu excepții păstrează măcar una, deci rămâne împărțit), ca restul
+    // excepțiilor să se adauge apoi ca diferență (brandsChangeOps); excepțiile încap în ordine, cât e loc
+    const branches = [...listing.brands.map(b => b.flip), listing.rest.flip]
+    let room = max - (1 + branches.reduce((n, f) => n + (f.length ? 3 : 1), 0))
+    const take = (flip: string[]) => {
+      if (!flip.length) return flip
+      const extra = Math.min(flip.length - 1, Math.max(0, room))
+      room -= extra
+      return flip.slice(0, 1 + extra)
+    }
+    return { kind: 'brands', brands: listing.brands.map(b => ({ ...b, flip: take(b.flip) })), rest: { ...listing.rest, flip: take(listing.rest.flip) } }
+  }
+  return listing
+}
+
+/** O amprentă scurtă a unui text (FNV-1a pe 2 × 32 de biți), fără module de criptografie. */
+export function fingerprint(text: string): string {
+  let a = 0x811c9dc5
+  let b = 0x01000193 ^ 0x9e3779b9
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i)
+    a = Math.imul(a ^ c, 0x01000193) >>> 0
+    b = Math.imul(b ^ c, 0x01000193 + 0x2000) >>> 0
+  }
+  return a.toString(16).padStart(8, '0') + b.toString(16).padStart(8, '0')
+}
+
+/**
+ * Schimbările dintr-un arbore pe branduri: excepțiile care au intrat sau au ieșit sub fiecare brand, iar un brand
+ * care și-a schimbat forma (a primit sau a pierdut excepții, intră acum în loc să iasă, a apărut, a plecat) își
+ * înlocuiește doar ramura lui. Ce costă mult rămâne neatins: „celelalte branduri", cu excepțiile lor, se înlocuiesc
+ * doar prin refacere. null = arborele nu are forma pe branduri, sau „celelalte branduri" și-au schimbat forma, sau
+ * ramurile noi nu încap într-o singură cerere (numele lor temporare țin doar într-o cerere): se reface.
+ */
+export function brandsChangeOps(
+  type: 'shopping' | 'performance_max', cid: string, groupId: string, nodes: ExistingNode[], listing: ListingSpec, bidMicros?: string,
+  maxShapeOps: number = OPS_PER_REQUEST - 10,
+): MutateOperation[] | null {
+  if (listing.kind !== 'brands') return null
+  const roots = nodes.filter(n => n.parent === null)
+  if (roots.length !== 1 || roots[0].kind !== 'subdivision') return null
+  const root = roots[0].resourceName
+  const children = new Map<string, ExistingNode[]>()
+  for (const n of nodes) if (n.parent) children.set(n.parent, [...(children.get(n.parent) ?? []), n])
+  const top = children.get(root) ?? []
+  // „Restul" unei dimensiuni vine de la Google cu dimensiunea goală ({ productBrand: {} }); unul fără nicio dimensiune trece tot ca „restul"
+  const restLike = (n: ExistingNode) => n.dim == null && !n.value
+  if (!top.some(n => n.dim === 'brand') || top.some(n => n.dim !== 'brand' && !restLike(n))) return null
+  // Cheia unui nod de brand: valoarea lui, sau '' pentru „celelalte branduri"
+  const byBrand = new Map(top.map(n => [n.value ?? '', n]))
+  if (byBrand.size !== top.length || !byBrand.has('')) return null
+  const wanted = [...listing.brands.map(b => ({ key: b.brand, include: b.include, flip: b.flip })), { key: '', include: listing.rest.include, flip: listing.rest.flip }]
+  const wantedKeys = new Set(wanted.map(w => w.key))
+  if (wantedKeys.size !== wanted.length) return null
+
+  const operation = type === 'performance_max' ? 'assetGroupListingGroupFilterOperation' : 'adGroupCriterionOperation'
+  const remove = (resourceName: string): MutateOperation => ({ [operation]: { remove: resourceName } })
+  const nextTemp = counter(FIRST_NODE)
+  const tempPath = (id: string) => (type === 'performance_max' ? filterPath(cid, groupId, id) : criterionPath(cid, groupId, id))
+  const create = (n: { resourceName?: string; parent: string; sub: boolean; included: boolean; caseValue: Record<string, unknown> }): MutateOperation => (type === 'performance_max'
+    ? {
+      assetGroupListingGroupFilterOperation: {
+        create: {
+          ...(n.resourceName ? { resourceName: n.resourceName } : {}),
+          assetGroup: assetGroupPath(cid, groupId), type: n.sub ? 'SUBDIVISION' : n.included ? 'UNIT_INCLUDED' : 'UNIT_EXCLUDED',
+          listingSource: 'SHOPPING', caseValue: n.caseValue, parentListingGroupFilter: n.parent,
+        },
+      },
+    }
+    : {
+      adGroupCriterionOperation: {
+        create: {
+          ...(n.resourceName ? { resourceName: n.resourceName } : {}),
+          adGroup: adGroupPath(cid, groupId), status: 'ENABLED',
+          ...(n.sub ? {} : n.included ? { cpcBidMicros: bidMicros ?? listingBidMicros(null) } : { negative: true }),
+          listingGroup: { type: n.sub ? 'SUBDIVISION' : 'UNIT', caseValue: n.caseValue, parentAdGroupCriterion: n.parent },
+        },
+      },
+    })
+  const itemCase = (item?: string) => ({ productItemId: item ? { value: item } : {} })
+  // O ramură întreagă pleacă: întâi nodurile de sub ea, apoi ea (aceeași ordine ca la refacere)
+  const removeBranch = (node: ExistingNode) => [...(children.get(node.resourceName) ?? []).map(n => remove(n.resourceName)), remove(node.resourceName)]
+
+  const shape: MutateOperation[] = []
+  const items: MutateOperation[] = []
+  let newSubdivisions = 0
+  for (const [key, node] of byBrand) if (!wantedKeys.has(key)) shape.push(...removeBranch(node))
+  for (const w of wanted) {
+    const node = byBrand.get(w.key)
+    const flip = [...new Set(w.flip.map(normalizeItemId))]
+    const caseValue = { productBrand: w.key ? { value: w.key } : {} }
+    const under = node ? children.get(node.resourceName) ?? [] : []
+    const rest = under.filter(n => !n.value)
+    const sameShape = !!node && (flip.length
+      ? node.kind === 'subdivision' && under.every(n => n.dim === 'item' || restLike(n)) && rest.length === 1
+        && rest[0].kind === (w.include ? 'included' : 'excluded') && under.every(n => !n.value || n.kind === (w.include ? 'excluded' : 'included'))
+      : node.kind === (w.include ? 'included' : 'excluded'))
+    if (sameShape) {
+      if (!flip.length) continue
+      const want = new Set(flip)
+      const have = new Map(under.filter(n => n.value).map(n => [n.value!, n.resourceName]))
+      for (const [item, resourceName] of have) if (!want.has(item)) items.push(remove(resourceName))
+      for (const item of flip) if (!have.has(item)) items.push(create({ parent: node!.resourceName, sub: false, included: !w.include, caseValue: itemCase(item) }))
+      continue
+    }
+    // „Celelalte branduri" nu pot lipsi din arbore nici între două cereri: forma lor nouă cere refacerea
+    if (!w.key) return null
+    if (node) shape.push(...removeBranch(node))
+    if (!flip.length) {
+      shape.push(create({ parent: root, sub: false, included: w.include, caseValue }))
+      continue
+    }
+    const sub = tempPath(nextTemp())
+    newSubdivisions++
+    shape.push(create({ resourceName: sub, parent: root, sub: true, included: w.include, caseValue }))
+    shape.push(create({ parent: sub, sub: false, included: w.include, caseValue: itemCase() }))
+    for (const item of flip) shape.push(create({ parent: sub, sub: false, included: !w.include, caseValue: itemCase(item) }))
+  }
+  // Ramurile noi (nume temporare) trebuie să stea în prima cerere, împreună cu tot ce schimbă forma
+  if (newSubdivisions && shape.length > maxShapeOps) return null
+  return [...shape, ...items]
+}
+
 export function removeNodesOps(nodes: ExistingNode[], operation: 'assetGroupListingGroupFilterOperation' | 'adGroupCriterionOperation'): MutateOperation[] {
   const depth = new Map<string, number>()
   const byName = new Map(nodes.map(n => [n.resourceName, n]))

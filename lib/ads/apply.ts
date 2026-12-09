@@ -3,18 +3,19 @@ import { storedMessage } from '@/lib/i18n/stored'
 import { logError } from '@/lib/logger'
 import { billableUnitMicros, formatCustomerId, GoogleAdsApiError, mutate, type MutateOperation } from '@/lib/google/ads'
 import {
-  addNegativesOps, budgetOp, campaignStatusOp, endDateOp, endOfDay, inBatches, listingBidMicros, listingChangeOps, normalizeItemId, pmaxListingOps, removeNodesOps,
-  shoppingListingOps, valueBiddingOp, FINAL_URL_SUFFIX, MAX_LISTING_ITEMS, type NegativeKeyword,
+  addNegativesOps, brandsChangeOps, budgetOp, campaignStatusOp, endDateOp, endOfDay, firstPart, inBatches, listingBidMicros, listingChangeOps, normalizeItemId,
+  pmaxListingOps, removeTreeOps, shoppingListingOps, treeSize, valueBiddingOp, FINAL_URL_SUFFIX, MAX_LISTING_ITEMS, type ListingSpec, type NegativeKeyword,
 } from '@/lib/google/operations'
+import { ensureRoom } from '@/lib/google/quota'
 import { campaignName, createCampaign, LaunchError, resolveTargeting, type Account } from '@/lib/google/launch'
-import { fetchListingNodes } from '@/lib/google/reporting'
-import { isDay, type ProductGroup } from '@/lib/campaigns/groups'
+import { fetchBrandItems, fetchListingNodes } from '@/lib/google/reporting'
+import { brandGroups, isDay, type ProductGroup } from '@/lib/campaigns/groups'
 import type { Plan } from '@/lib/campaigns/plan'
 import type { PlanStore } from '@/lib/campaigns/context'
 import type { AuditResult } from '@/lib/google/audit'
 import { logAction, type ActionKind } from '@/lib/ads/journal'
 import { readAll } from '@/lib/ads/read-all'
-import { desiredListing, groupItems, listingSize, type CampaignRow } from '@/lib/ads/listing'
+import { desiredListing, exactBrandListing, groupItems, listingSize, type CampaignRow } from '@/lib/ads/listing'
 
 // Arborele de produse (funcții pure) stă în lib/ads/listing.ts; aici rămân și pentru cei care îl importau de aici
 export { CAMPAIGN_COLUMNS, desiredListing, groupItems, merchantLabels, parseCampaign, type CampaignRow } from '@/lib/ads/listing'
@@ -54,35 +55,59 @@ const sameSet = (a: string[], b: string[]) => a.length === b.length && [...a].so
 
 /**
  * Reface arborele de produse când planul s-a schimbat (alegerile omului, stocul, pilotul, grupele).
- * Întoarce listele noi, sau null când nu era nimic de schimbat.
+ * Întoarce listele noi, sau null când nu era nimic de schimbat. `brands` = grupele pe branduri întregi
+ * (brandGroups): arborele lor, și al campaniei principale cât timp rulează, filtrează după brand.
  */
-export async function syncCampaignProducts(supabase: Supabase, token: string, acc: Account, c: CampaignRow, plan: Plan, others: CampaignRow[], labelIndex: number | null, members: string[] | null = null): Promise<{ included: string[] | null; excluded: string[] } | null> {
-  const want = desiredListing(c, plan, others, labelIndex, members)
+export async function syncCampaignProducts(supabase: Supabase, token: string, acc: Account, c: CampaignRow, plan: Plan, others: CampaignRow[], labelIndex: number | null, members: string[] | null = null, brands: Map<string, string[]> = new Map()): Promise<{ included: string[] | null; excluded: string[] } | null> {
+  const want = desiredListing(c, plan, others, labelIndex, members, brands)
   const hasList = want.included !== null
   const applied = hasList ? (c.included_item_ids ?? []).map(normalizeItemId) : c.excluded_item_ids.map(normalizeItemId)
   const target = hasList ? want.included! : want.excluded
-  if (sameSet(applied, target)) return null
+  // Aceleași produse și același fel de arbore (cheia arborelui pe branduri): nimic de trimis, fără nicio citire din Google
+  if (sameSet(applied, target) && (c.listing_key ?? null) === want.key) return null
   const groupId = c.type === 'performance_max' ? c.google_asset_group_id : c.google_ad_group_id
   if (!groupId) return null
 
   const nodes = await fetchListingNodes(token, acc, { type: c.type, group_id: groupId })
+  // Arborele pe branduri se calculează cu brandurile din Google (o operație), ca fiecare produs să ajungă exact în campania lui
+  const listing = want.recipe ? exactBrandListing(want.recipe, await fetchBrandItems(token, acc, want.recipe.brands, c.merchant_center_id)) : want.listing
   // La Shopping, unitățile incluse cer o ofertă (plafonul unei campanii vechi sau o unitate din monedă), multiplu de unitatea facturabilă
   const unit = c.type === 'shopping' && c.currency ? await billableUnitMicros(token, acc.customer_id, c.currency, acc.login_customer_id) : undefined
   const bid = listingBidMicros(c.cpc_ceiling, unit)
   // Doar produsele care au intrat sau au ieșit, în cereri de cel mult 5.000 de operații: o grupă cu mii de
-  // produse nu mai retrimite toată lista la fiecare schimbare de stoc (limita zilnică a lui Google e comună)
-  const changes = listingChangeOps(c.type, acc.customer_id, groupId, nodes, want.listing, bid)
+  // produse nu mai retrimite toată lista la fiecare schimbare de stoc (limita zilnică a lui Google e comună).
+  // La arborele pe branduri, excepțiile de sub fiecare brand și ramurile care și-au schimbat forma
+  const diff = (current: typeof nodes) => listing.kind === 'brands'
+    ? brandsChangeOps(c.type, acc.customer_id, groupId, current, listing, bid)
+    : listingChangeOps(c.type, acc.customer_id, groupId, current, listing, bid)
+  const changes = diff(nodes)
+  const removal = changes ? [] : removeTreeOps(nodes, c.type)
+  // O schimbare mare întreabă întâi dacă mai încape azi în limita zilnică a lui Google (QuotaWait: rămâne pe trecerea următoare)
+  await ensureRoom(supabase, changes ? changes.length : removal.length + treeSize(listing))
   if (changes) {
     for (const batch of inBatches(changes)) await run(token, acc, batch)
   } else {
-    const ops: MutateOperation[] = c.type === 'performance_max'
-      ? [...removeNodesOps(nodes, 'assetGroupListingGroupFilterOperation'), ...pmaxListingOps(acc.customer_id, groupId, want.listing)]
-      : [...removeNodesOps(nodes, 'adGroupCriterionOperation'), ...shoppingListingOps(acc.customer_id, groupId, want.listing, bid)]
-    await run(token, acc, ops)
+    // Refacerea: arborele vechi pleacă, iar cel nou vine cu cel mult 5.000 de noduri în prima cerere; ce nu a
+    // încăput se adaugă apoi ca diferență față de arborele creat (o cerere primește cel mult 10.000 de operații)
+    const first = firstPart(listing)
+    const tree = (part: ListingSpec) => c.type === 'performance_max'
+      ? pmaxListingOps(acc.customer_id, groupId, part)
+      : shoppingListingOps(acc.customer_id, groupId, part, bid)
+    await run(token, acc, [...removal, ...tree(first)])
+    if (first !== listing) {
+      const rest = diff(await fetchListingNodes(token, acc, { type: c.type, group_id: groupId }))
+      // Arborele creat nu are forma așteptată: listele rămân cele vechi, iar trecerea următoare îl pune la zi
+      if (!rest) {
+        logError('autopilot', 'Arborele refăcut în bucăți nu are forma așteptată', { campaignId: c.id, kind: listing.kind })
+        return null
+      }
+      for (const batch of inBatches(rest)) await run(token, acc, batch)
+    }
   }
   await supabase.from('ad_campaigns').update({
     excluded_item_ids: want.excluded,
     ...(hasList ? { included_item_ids: want.included } : {}),
+    listing_key: want.key,
     updated_at: new Date().toISOString(),
   }).eq('id', c.id)
   return { included: want.included, excluded: want.excluded }
@@ -209,11 +234,11 @@ export function graduatedTwin(from: CampaignRow, campaigns: CampaignRow[]): Camp
 }
 
 /** Arborele campaniei Performance Max în care ar trece pornirea (grupa: produsele ei de acum). */
-export function graduateListing(from: CampaignRow, plan: Plan, campaigns: CampaignRow[], labelIndex: number | null, assigned: Map<string, string>) {
+export function graduateListing(from: CampaignRow, plan: Plan, campaigns: CampaignRow[], labelIndex: number | null, assigned: Map<string, string>, brands: Map<string, string[]> = new Map()) {
   const others = campaigns.filter(x => x.id !== from.id)
   return from.product_group_id
-    ? desiredListing(from, plan, others, labelIndex, groupItems(plan, assigned, from.product_group_id))
-    : desiredListing({ ...from, type: 'performance_max', included_item_ids: null }, plan, others, labelIndex)
+    ? desiredListing({ ...from, type: 'performance_max' }, plan, others, labelIndex, groupItems(plan, assigned, from.product_group_id), brands)
+    : desiredListing({ ...from, type: 'performance_max', included_item_ids: null }, plan, others, labelIndex, null, brands)
 }
 
 /** Cuvintele negative aprobate (sau aplicate singure) pe o campanie: trec și în campania care o înlocuiește. */
@@ -249,9 +274,10 @@ async function graduate(ctx: ApplyContext, from: CampaignRow & { google_campaign
   // Campania unei grupe rămâne a grupei: aceleași produse (cum le prind regulile acum), aceeași perioadă.
   // Pornirea principală trece la PMax fără produsele grupelor.
   const group = from.product_group_id ? ctx.groups.find(g => g.id === from.product_group_id) ?? null : null
-  const want = graduateListing(from, plan, ctx.campaigns, store.merchant_label_index, ctx.assigned)
+  const want = graduateListing(from, plan, ctx.campaigns, store.merchant_label_index, ctx.assigned, brandGroups(ctx.groups))
   const included = want.included
-  const listing = want.listing
+  // Arborele pe branduri se calculează cu brandurile din Google, ca la pilot (syncCampaignProducts)
+  const listing = want.recipe ? exactBrandListing(want.recipe, await fetchBrandItems(token, acc, want.recipe.brands, from.merchant_center_id)) : want.listing
   // Google: cel mult 1.000 de filtre pe grupul de materiale
   if (listingSize(listing) > MAX_LISTING_ITEMS) {
     throw new ApplyError(storedMessage('campaigns.graduate_too_many', { items: listingSize(listing), limit: MAX_LISTING_ITEMS }))
@@ -291,8 +317,8 @@ async function graduate(ctx: ApplyContext, from: CampaignRow & { google_campaign
     daily_budget: daily, currency: from.currency, customer_id: acc.customer_id, google_campaign_id: ids.campaign,
     launched_at: now, stage: 'growth', segment: group ? 'group' : 'all', name,
     merchant_center_id: from.merchant_center_id, feed_label: from.feed_label, google_budget_id: ids.budget,
-    google_asset_group_id: ids.group, target_roas: null, included_item_ids: included,
-    excluded_item_ids: listing.kind === 'exclude_items' ? listing.item_ids : [],
+    google_asset_group_id: ids.group, target_roas: null, included_item_ids: included, listing_key: want.key,
+    excluded_item_ids: included ? [] : want.excluded,
     loss_check_from: now, budget_changed_at: now,
     product_group_id: from.product_group_id,
   }).select('id').single()

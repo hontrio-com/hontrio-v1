@@ -1,4 +1,5 @@
 import { forgetAccessToken } from './token-cache'
+import { pacificDay } from './quota'
 
 // =============================================
 // Google Ads API (REST) — client minimal
@@ -51,32 +52,51 @@ async function request<T>(
   }
   if (init.loginCustomerId) headers['login-customer-id'] = init.loginCustomerId
 
-  const res = await fetch(`${BASE_URL}/${path}`, {
-    method: init.method || 'GET',
-    headers,
-    body: init.body ? JSON.stringify(init.body) : undefined,
-    signal: AbortSignal.timeout(init.timeoutMs ?? 30000),
-  })
-  await countUsage(path, init.body, !res.ok)
+  let res: Response
+  try {
+    res = await fetch(`${BASE_URL}/${path}`, {
+      method: init.method || 'GET',
+      headers,
+      body: init.body ? JSON.stringify(init.body) : undefined,
+      signal: AbortSignal.timeout(init.timeoutMs ?? 30000),
+    })
+  } catch (err) {
+    // Fără răspuns (timp depășit, conexiune căzută): cererea poate să fi ajuns la Google, deci se numără
+    await countUsage(path, init.body, null, true)
+    throw err
+  }
   const data = await res.json().catch(() => ({}))
+  const error = res.ok ? null : parseError(res.status, data)
+  await countUsage(path, init.body, error?.errorCode ?? null, !!error)
   if (res.status === 401) forgetAccessToken(accessToken)
-  if (!res.ok) throw parseError(res.status, data)
+  if (error) throw error
   return data as T
+}
+
+/** Felul cererii în api_usage și câte operații numără Google pentru ea. */
+export function usageOf(path: string, body: unknown, errorCode: string | null): { kind: 'search' | 'mutate' | 'other' | 'refused'; operations: number } {
+  const mutation = path.endsWith(':mutate')
+  const search = path.endsWith(':search')
+  // Paginile următoare ale unei căutări (cu next_page_token) nu se numără la Google
+  const nextPage = search && !!(body as { pageToken?: string } | undefined)?.pageToken
+  const operations = nextPage ? 0 : mutation ? ((body as { mutateOperations?: unknown[] } | undefined)?.mutateOperations?.length ?? 1) : 1
+  // O cerere refuzată pentru limită nu s-a aplicat: se ține separat, ca să nu umfle ziua
+  if (errorCode === 'quotaError.RESOURCE_EXHAUSTED') return { kind: 'refused', operations }
+  return { kind: mutation ? 'mutate' : search ? 'search' : 'other', operations }
 }
 
 /**
  * Cererile și operațiile către Google Ads API, pe zi (api_usage), față de limita zilnică a accesului Basic:
- * o căutare este o operație, iar o modificare are câte o operație pentru fiecare schimbare din ea. Ziua este
- * cea din Pacific, ca a limitei. Un contor care nu se poate scrie nu oprește cererea.
+ * o căutare este o operație (paginile următoare nu se numără), iar o modificare are câte o operație pentru
+ * fiecare schimbare din ea, și la verificarea fără efect (validateOnly). Ziua este cea din Pacific, ca a
+ * limitei (lib/google/quota.ts). Un contor care nu se poate scrie nu oprește cererea.
  */
-async function countUsage(path: string, body: unknown, failed: boolean): Promise<void> {
+async function countUsage(path: string, body: unknown, errorCode: string | null, failed: boolean): Promise<void> {
   try {
-    const kind = path.endsWith(':mutate') ? 'mutate' : path.endsWith(':search') ? 'search' : 'other'
-    const operations = kind === 'mutate' ? ((body as { mutateOperations?: unknown[] } | undefined)?.mutateOperations?.length ?? 1) : 1
-    const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles' }).format(new Date())
+    const { kind, operations } = usageOf(path, body, errorCode)
     // Importul aici: modulul se folosește și din pagini, iar clientul bazei de date rămâne doar pe server
     const { createAdminClient } = await import('@/lib/supabase/admin')
-    await createAdminClient().rpc('api_usage_bump', { p_day: day, p_kind: kind, p_operations: operations, p_error: failed })
+    await createAdminClient().rpc('api_usage_bump', { p_day: pacificDay(), p_kind: kind, p_operations: operations, p_error: failed })
   } catch {
     // contorul nu oprește cererea
   }
@@ -168,7 +188,21 @@ export function toMicros(amount: number, billableUnitMicros = 10_000): string {
   return String(Math.max(1, Math.round((amount * 1_000_000) / unit)) * unit)
 }
 
-const unitCache = new Map<string, number>()
+/**
+ * Unitatea facturabilă a monedelor Google Ads, citită o dată (currency_constant, 9 dec. 2026): 122 de monede au
+ * 0,01 (10.000 de micro), acestea au 0,001 sau 1. Cu tabelul în cod, nicio lansare și nicio schimbare de buget
+ * nu mai cheltuie o operație pe ea; o monedă necunoscută se citește ca înainte.
+ */
+const KNOWN_UNITS: Record<string, number> = {
+  ...Object.fromEntries('BHD IQD KWD LYD OMR'.split(' ').map(c => [c, 1_000])),
+  ...Object.fromEntries('CLP COP DJF GNF IDR ISK JPY KRW PKR PYG ROL RSD RWF TRL UGX VND VUV XAF XOF XPF'.split(' ').map(c => [c, 1_000_000])),
+  ...Object.fromEntries(('AED AFN ALL AMD ANG AOA ARS AUD AWG AZN BAM BBD BDT BGN BMD BND BOB BRL BSD BTN BWP BYN BZD CAD CDF CHF CNY CRC CSD CVE CZK '
+    + 'DEM DKK DOP DZD EEK EGP ETB EUR FJD FRF GBP GEL GHS GIP GMD GTQ GYD HKD HNL HRK HUF ILS INR JMD JOD KES KGS KHR KYD KZT LAK LBP LKR LTL MAD '
+    + 'MDL MGA MKD MMK MNT MOP MRU MTL MUR MVR MWK MXN MYR MZN NAD NGN NIO NOK NPR NZD PAB PEN PGK PHP PLN QAR RON RUB SAR SCR SEK SGD SIT SKK SRD '
+    + 'STN SVC THB TJS TND TRY TTD TWD TZS UAH USD UYU UZS VEB VEF VES WST XCD YER ZAR ZMW').split(' ').map(c => [c, 10_000])),
+}
+
+const unitCache = new Map<string, number>(Object.entries(KNOWN_UNITS))
 
 /** Unitatea facturabilă a monedei contului; 0,01 dacă Google nu răspunde. */
 export async function billableUnitMicros(accessToken: string, customerId: string, currency: string, loginCustomerId?: string | null): Promise<number> {
