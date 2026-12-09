@@ -86,6 +86,21 @@ function idsOf(responses: MutateOperationResponse[]): LaunchIds {
 /** Crearea propriu-zisă așteaptă mai mult decât o cerere obișnuită: un răspuns întârziat ar lăsa lansarea fără rezultat. */
 const CREATE_TIMEOUT_MS = 60_000
 
+/**
+ * Cât se așteaptă crearea: un minut, plus timp pentru arborii mari (o grupă cu mii de produse are câte o
+ * unitate pentru fiecare), cel mult 200 de secunde, ca lansarea să încapă în cele 300 ale rutei.
+ */
+export function createTimeoutMs(operations: number): number {
+  return Math.min(200_000, CREATE_TIMEOUT_MS + operations * 15)
+}
+
+/**
+ * Până la atâtea operații, lansarea se verifică întâi (validateOnly). Peste ele, verificarea se sare: și ea
+ * poate număra în limita zilnică de operații a lui Google, comună pentru toți clienții, iar cererea reală
+ * este oricum atomică (un refuz nu creează nimic în cont).
+ */
+export const CHECK_FIRST_MAX_OPS = 1_000
+
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
 /** Google a răspuns cu o eroare a lui, după care nu se știe dacă cererea a fost aplicată (server, timp depășit). */
@@ -125,7 +140,7 @@ async function findCreated(token: string, account: Account, spec: LaunchSpec): P
 }
 
 /**
- * Verifică, apoi creează. O eroare Google devine LaunchError cu detaliile lui. Când Google nu răspunde la
+ * Verifică (până la CHECK_FIRST_MAX_OPS operații), apoi creează. O eroare Google devine LaunchError cu detaliile lui. Când Google nu răspunde la
  * creare (timp depășit, conexiune căzută, eroare de server), campania e căutată după nume: dacă a fost creată
  * totuși, lansarea merge mai departe cu ea; altfel omul află că trebuie să verifice în Google Ads.
  */
@@ -133,15 +148,17 @@ export async function createCampaign(token: string, account: Account, spec: Laun
   const ops = buildLaunchOperations(spec)
   const refused = (err: GoogleAdsApiError) =>
     new LaunchError('google_error', storedMessage('sync.launch_google_error', { code: err.errorCode || String(err.httpStatus), detail: err.message.slice(0, 300) }), err.details)
-  try {
-    await mutate(token, account.customer_id, ops, { loginCustomerId: account.login_customer_id, validateOnly: true })
-  } catch (err) {
-    throw err instanceof GoogleAdsApiError ? refused(err) : err
+  if (ops.length <= CHECK_FIRST_MAX_OPS) {
+    try {
+      await mutate(token, account.customer_id, ops, { loginCustomerId: account.login_customer_id, validateOnly: true })
+    } catch (err) {
+      throw err instanceof GoogleAdsApiError ? refused(err) : err
+    }
   }
 
   let unanswered: GoogleAdsApiError | null = null
   try {
-    const ids = idsOf(await mutate(token, account.customer_id, ops, { loginCustomerId: account.login_customer_id, timeoutMs: CREATE_TIMEOUT_MS }))
+    const ids = idsOf(await mutate(token, account.customer_id, ops, { loginCustomerId: account.login_customer_id, timeoutMs: createTimeoutMs(ops.length) }))
     if (ids.campaign) return ids
   } catch (err) {
     if (err instanceof GoogleAdsApiError) {
@@ -387,13 +404,12 @@ export async function launchFromPlan(supabase: Supabase, userId: string, store: 
       finalUrlSuffix: FINAL_URL_SUFFIX,
       listing,
       negatives: plan.structure.brand_negatives.map(text => ({ text, match: 'PHRASE' as const })),
+      // Campania licitează doar pe cumpărarea de pe site, oricare ar fi tipul ei
+      goals: a.goals.map(g => ({ category: g.category, origin: g.origin })),
     }
     const spec: LaunchSpec = kind === 'shopping'
       ? { ...common, kind, campaignPriority: opts.overlap === 'keep' ? 0 : 1 }
-      : {
-        ...common, kind, languageConstant: targeting.language,
-        finalUrl: store.store_url, goals: a.goals.map(g => ({ category: g.category, origin: g.origin })),
-      }
+      : { ...common, kind, languageConstant: targeting.language, finalUrl: store.store_url }
     const ids = await createCampaign(token, acc, spec)
 
     const now = new Date().toISOString()
@@ -513,13 +529,12 @@ export async function launchGroup(supabase: Supabase, userId: string, store: Pla
       negatives: plan.structure.brand_negatives.map(text => ({ text, match: 'PHRASE' as const })),
       startDateTime: later ? startOfDay(later) : null,
       endDateTime: group.ends_on ? endOfDay(group.ends_on) : null,
+      // Campania licitează doar pe cumpărarea de pe site, oricare ar fi tipul ei
+      goals: a.goals.map(g => ({ category: g.category, origin: g.origin })),
     }
     const spec: LaunchSpec = kind === 'shopping'
       ? { ...common, kind, campaignPriority: opts.overlap === 'keep' ? 0 : 1 }
-      : {
-        ...common, kind, languageConstant: targeting.language,
-        finalUrl: store.store_url, goals: a.goals.map(g => ({ category: g.category, origin: g.origin })),
-      }
+      : { ...common, kind, languageConstant: targeting.language, finalUrl: store.store_url }
     const ids = await createCampaign(token, acc, spec)
 
     const now = new Date().toISOString()

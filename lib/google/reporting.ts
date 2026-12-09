@@ -1,5 +1,6 @@
 import { fromMicros, search } from '@/lib/google/ads'
 import type { Account } from '@/lib/google/launch'
+import { normalizeItemId, type ExistingNode } from '@/lib/google/operations'
 
 // =============================================
 // Metricile din Google Ads pe care se sprijină Rapoartele și bucla de
@@ -150,22 +151,30 @@ export async function fetchCampaignStates(token: string, acc: Account, ids: stri
 /** Nodurile existente ale arborelui de produse (ca să-l refacem întreg). */
 export async function fetchListingNodes(token: string, acc: Account, campaign: { type: 'shopping' | 'performance_max'; group_id: string }) {
   if (!/^\d+$/.test(campaign.group_id)) return []
+  // Produsul unității, ca pilotul să schimbe doar unitățile care s-au schimbat (vezi listingChangeOps)
+  const itemOf = (caseValue?: { productItemId?: { value?: string } }) => caseValue?.productItemId?.value ? normalizeItemId(caseValue.productItemId.value) : null
   if (campaign.type === 'performance_max') {
     // i18n-ignore: interogare tehnică (GAQL / Merchant Reports)
-    const rows = await search<{ assetGroupListingGroupFilter?: { resourceName?: string; parentListingGroupFilter?: string } }>(token, acc.customer_id, `
-      SELECT asset_group_listing_group_filter.resource_name, asset_group_listing_group_filter.parent_listing_group_filter
+    const rows = await search<{ assetGroupListingGroupFilter?: { resourceName?: string; parentListingGroupFilter?: string; type?: string; caseValue?: { productItemId?: { value?: string } } } }>(token, acc.customer_id, `
+      SELECT asset_group_listing_group_filter.resource_name, asset_group_listing_group_filter.parent_listing_group_filter,
+        asset_group_listing_group_filter.type, asset_group_listing_group_filter.case_value.product_item_id.value
       FROM asset_group_listing_group_filter
       WHERE asset_group.id = ${campaign.group_id}`, acc.login_customer_id)
-    return rows.filter(r => r.assetGroupListingGroupFilter?.resourceName).map(r => ({
-      resourceName: r.assetGroupListingGroupFilter!.resourceName!, parent: r.assetGroupListingGroupFilter!.parentListingGroupFilter ?? null,
-    }))
+    return rows.filter(r => r.assetGroupListingGroupFilter?.resourceName).map((r): ExistingNode => {
+      const f = r.assetGroupListingGroupFilter!
+      const kind = f.type === 'SUBDIVISION' ? 'subdivision' : f.type === 'UNIT_INCLUDED' ? 'included' : f.type === 'UNIT_EXCLUDED' ? 'excluded' : null
+      return { resourceName: f.resourceName!, parent: f.parentListingGroupFilter ?? null, kind, itemId: itemOf(f.caseValue) }
+    })
   }
   // i18n-ignore: interogare tehnică (GAQL / Merchant Reports)
-  const rows = await search<{ adGroupCriterion?: { resourceName?: string; listingGroup?: { parentAdGroupCriterion?: string } } }>(token, acc.customer_id, `
-    SELECT ad_group_criterion.resource_name, ad_group_criterion.listing_group.parent_ad_group_criterion
+  const rows = await search<{ adGroupCriterion?: { resourceName?: string; negative?: boolean; listingGroup?: { type?: string; parentAdGroupCriterion?: string; caseValue?: { productItemId?: { value?: string } } } } }>(token, acc.customer_id, `
+    SELECT ad_group_criterion.resource_name, ad_group_criterion.negative, ad_group_criterion.listing_group.type,
+      ad_group_criterion.listing_group.parent_ad_group_criterion, ad_group_criterion.listing_group.case_value.product_item_id.value
     FROM ad_group_criterion
     WHERE ad_group.id = ${campaign.group_id} AND ad_group_criterion.type = 'LISTING_GROUP' AND ad_group_criterion.status != 'REMOVED'`, acc.login_customer_id)
-  return rows.filter(r => r.adGroupCriterion?.resourceName).map(r => ({
-    resourceName: r.adGroupCriterion!.resourceName!, parent: r.adGroupCriterion!.listingGroup?.parentAdGroupCriterion ?? null,
-  }))
+  return rows.filter(r => r.adGroupCriterion?.resourceName).map((r): ExistingNode => {
+    const c = r.adGroupCriterion!
+    const kind = c.listingGroup?.type === 'SUBDIVISION' ? 'subdivision' : c.listingGroup?.type === 'UNIT' ? (c.negative ? 'excluded' : 'included') : null
+    return { resourceName: c.resourceName!, parent: c.listingGroup?.parentAdGroupCriterion ?? null, kind, itemId: itemOf(c.listingGroup?.caseValue) }
+  })
 }

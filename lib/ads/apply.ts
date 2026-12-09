@@ -3,8 +3,8 @@ import { storedMessage } from '@/lib/i18n/stored'
 import { logError } from '@/lib/logger'
 import { billableUnitMicros, formatCustomerId, GoogleAdsApiError, mutate, type MutateOperation } from '@/lib/google/ads'
 import {
-  addNegativesOps, budgetOp, campaignStatusOp, endDateOp, endOfDay, listingBidMicros, normalizeItemId, pmaxListingOps, removeNodesOps, shoppingListingOps, valueBiddingOp,
-  FINAL_URL_SUFFIX, MAX_LISTING_ITEMS, type NegativeKeyword,
+  addNegativesOps, budgetOp, campaignStatusOp, endDateOp, endOfDay, inBatches, listingBidMicros, listingChangeOps, normalizeItemId, pmaxListingOps, removeNodesOps,
+  shoppingListingOps, valueBiddingOp, FINAL_URL_SUFFIX, MAX_LISTING_ITEMS, type NegativeKeyword,
 } from '@/lib/google/operations'
 import { campaignName, createCampaign, LaunchError, resolveTargeting, type Account } from '@/lib/google/launch'
 import { fetchListingNodes } from '@/lib/google/reporting'
@@ -68,10 +68,18 @@ export async function syncCampaignProducts(supabase: Supabase, token: string, ac
   const nodes = await fetchListingNodes(token, acc, { type: c.type, group_id: groupId })
   // La Shopping, unitățile incluse cer o ofertă (plafonul unei campanii vechi sau o unitate din monedă), multiplu de unitatea facturabilă
   const unit = c.type === 'shopping' && c.currency ? await billableUnitMicros(token, acc.customer_id, c.currency, acc.login_customer_id) : undefined
-  const ops: MutateOperation[] = c.type === 'performance_max'
-    ? [...removeNodesOps(nodes, 'assetGroupListingGroupFilterOperation'), ...pmaxListingOps(acc.customer_id, groupId, want.listing)]
-    : [...removeNodesOps(nodes, 'adGroupCriterionOperation'), ...shoppingListingOps(acc.customer_id, groupId, want.listing, listingBidMicros(c.cpc_ceiling, unit))]
-  await run(token, acc, ops)
+  const bid = listingBidMicros(c.cpc_ceiling, unit)
+  // Doar produsele care au intrat sau au ieșit, în cereri de cel mult 5.000 de operații: o grupă cu mii de
+  // produse nu mai retrimite toată lista la fiecare schimbare de stoc (limita zilnică a lui Google e comună)
+  const changes = listingChangeOps(c.type, acc.customer_id, groupId, nodes, want.listing, bid)
+  if (changes) {
+    for (const batch of inBatches(changes)) await run(token, acc, batch)
+  } else {
+    const ops: MutateOperation[] = c.type === 'performance_max'
+      ? [...removeNodesOps(nodes, 'assetGroupListingGroupFilterOperation'), ...pmaxListingOps(acc.customer_id, groupId, want.listing)]
+      : [...removeNodesOps(nodes, 'adGroupCriterionOperation'), ...shoppingListingOps(acc.customer_id, groupId, want.listing, bid)]
+    await run(token, acc, ops)
+  }
   await supabase.from('ad_campaigns').update({
     excluded_item_ids: want.excluded,
     ...(hasList ? { included_item_ids: want.included } : {}),

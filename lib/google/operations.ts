@@ -43,6 +43,11 @@ type Common = {
   finalUrlSuffix: string
   listing: ListingSpec
   negatives: NegativeKeyword[]
+  /**
+   * Obiectivele de conversie ale contului: în campanie, numai PURCHASE~WEBSITE rămâne licitabil, la ambele tipuri.
+   * Altfel campania licita și pe celelalte obiective ale contului (adăugarea în coș, apelurile), ca la eSAFE.
+   */
+  goals: { category: string; origin: string }[]
   /** Perioada campaniei, în fusul orar al contului ('yyyy-MM-dd HH:mm:ss'); lipsă = de acum, fără sfârșit. */
   startDateTime?: string | null
   endDateTime?: string | null
@@ -66,8 +71,6 @@ export type GrowthSpec = Common & {
   languageConstant: string | null
   /** Adresa magazinului, pentru grupul de materiale (ca în exemplul Google). */
   finalUrl: string
-  /** Obiectivele de conversie ale contului: numai PURCHASE~WEBSITE rămâne licitabil. */
-  goals: { category: string; origin: string }[]
 }
 
 export type LaunchSpec = StarterSpec | GrowthSpec
@@ -222,8 +225,8 @@ function negativeOps(cid: string, campaign: string, negatives: NegativeKeyword[]
 
 /**
  * Toate operațiile campaniei, într-o singură cerere atomică: bugetul, campania,
- * țintirea, grupul (de anunțuri sau de materiale), arborele de produse și,
- * la Performance Max, obiectivele de conversie.
+ * țintirea, grupul (de anunțuri sau de materiale), arborele de produse și
+ * obiectivele de conversie.
  */
 export function buildLaunchOperations(spec: LaunchSpec): MutateOperation[] {
   const cid = spec.customerId
@@ -322,18 +325,19 @@ export function buildLaunchOperations(spec: LaunchSpec): MutateOperation[] {
       },
     })
     ops.push(...pmaxListingOps(cid, GROUP, spec.listing))
-    // Numai cumpărarea pe site e licitabilă în campanie (restul obiectivelor contului, nu)
-    for (const g of spec.goals) {
-      ops.push({
-        campaignConversionGoalOperation: {
-          update: {
-            resourceName: `${customerPath(cid)}/campaignConversionGoals/${CAMPAIGN}~${g.category}~${g.origin}`,
-            biddable: g.category === 'PURCHASE' && g.origin === 'WEBSITE',
-          },
-          updateMask: 'biddable',
+  }
+
+  // Numai cumpărarea pe site e licitabilă în campanie (restul obiectivelor contului, nu), la ambele tipuri
+  for (const g of spec.goals) {
+    ops.push({
+      campaignConversionGoalOperation: {
+        update: {
+          resourceName: `${customerPath(cid)}/campaignConversionGoals/${CAMPAIGN}~${g.category}~${g.origin}`,
+          biddable: g.category === 'PURCHASE' && g.origin === 'WEBSITE',
         },
-      })
-    }
+        updateMask: 'biddable',
+      },
+    })
   }
   return ops
 }
@@ -398,7 +402,86 @@ export function addNegativesOps(cid: string, campaignId: string, negatives: Nega
 }
 
 /** Un nod existent al arborelui, citit cu GAQL. */
-export type ExistingNode = { resourceName: string; parent: string | null }
+export type ExistingNode = {
+  resourceName: string
+  parent: string | null
+  /** Ce face nodul: împarte produsele, le include sau le exclude; lipsă = necunoscut. */
+  kind?: 'subdivision' | 'included' | 'excluded' | null
+  /** ID-ul produsului pe o unitate, cu litere mici; null = fără produs („restul", sau altă împărțire). */
+  itemId?: string | null
+}
+
+/**
+ * Câte operații pleacă într-o cerere când se schimbă doar unitățile unui arbore. Google primește cel
+ * mult 10.000 într-o cerere și numără fiecare operație în limita zilnică a proiectului.
+ */
+export const OPS_PER_REQUEST = 5_000
+
+/** Operațiile împărțite în cereri de cel mult `size`. */
+export function inBatches<T>(ops: T[], size = OPS_PER_REQUEST): T[][] {
+  const out: T[][] = []
+  for (let i = 0; i < ops.length; i += size) out.push(ops.slice(i, i + size))
+  return out
+}
+
+/**
+ * Doar schimbările arborelui unei liste de produse: unitățile produselor noi se adaugă sub aceeași
+ * rădăcină, iar cele ale produselor care au ieșit din listă se scot. Așa o campanie cu mii de produse
+ * costă câteva operații pe zi, nu toată lista de fiecare dată. Merge numai când arborele are deja forma
+ * listei (rădăcina împărțită după ID-ul produsului, unitățile produselor de același fel, „restul" de felul
+ * celălalt). Altfel întoarce null și arborele se reface întreg. Arborele rămâne valid după fiecare
+ * operație, deci schimbările mari pot pleca în mai multe cereri.
+ */
+export function listingChangeOps(
+  type: 'shopping' | 'performance_max', cid: string, groupId: string, nodes: ExistingNode[], listing: ListingSpec, bidMicros?: string,
+): MutateOperation[] | null {
+  if ((listing.kind !== 'include_items' && listing.kind !== 'exclude_items') || !listing.item_ids.length) return null
+  const roots = nodes.filter(n => n.parent === null)
+  if (roots.length !== 1 || roots[0].kind !== 'subdivision') return null
+  const root = roots[0].resourceName
+  const include = listing.kind === 'include_items'
+  const units = nodes.filter(n => n.parent !== null)
+  if (units.some(n => n.parent !== root)) return null
+  const rest = units.filter(n => !n.itemId)
+  const items = units.filter(n => n.itemId)
+  // Fără niciun produs în arbore nu se vede după ce e împărțit: se reface (e mic)
+  if (rest.length !== 1 || !items.length) return null
+  if (rest[0].kind !== (include ? 'excluded' : 'included')) return null
+  if (items.some(n => n.kind !== (include ? 'included' : 'excluded'))) return null
+
+  const want = new Set(listing.item_ids.map(normalizeItemId))
+  const have = new Map(items.map(n => [normalizeItemId(n.itemId!), n.resourceName]))
+  const ops: MutateOperation[] = []
+  for (const [item, resourceName] of have) {
+    if (want.has(item)) continue
+    ops.push(type === 'performance_max'
+      ? { assetGroupListingGroupFilterOperation: { remove: resourceName } }
+      : { adGroupCriterionOperation: { remove: resourceName } })
+  }
+  for (const item of want) {
+    if (have.has(item)) continue
+    const caseValue = { productItemId: { value: item } }
+    ops.push(type === 'performance_max'
+      ? {
+        assetGroupListingGroupFilterOperation: {
+          create: {
+            assetGroup: assetGroupPath(cid, groupId), type: include ? 'UNIT_INCLUDED' : 'UNIT_EXCLUDED',
+            listingSource: 'SHOPPING', caseValue, parentListingGroupFilter: root,
+          },
+        },
+      }
+      : {
+        adGroupCriterionOperation: {
+          create: {
+            adGroup: adGroupPath(cid, groupId), status: 'ENABLED',
+            ...(include ? { cpcBidMicros: bidMicros ?? listingBidMicros(null) } : { negative: true }),
+            listingGroup: { type: 'UNIT', caseValue, parentAdGroupCriterion: root },
+          },
+        },
+      })
+  }
+  return ops
+}
 
 /**
  * Arborele se reface întreg, într-o cerere: întâi se scot nodurile vechi (frunzele

@@ -2,9 +2,10 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { toMicros, idFromResourceName } from '@/lib/google/ads'
 import {
-  addNegativesOps, buildLaunchOperations, budgetOp, cleanKeyword, endDateOp, endOfDay, euDeclarationOps, listingBidMicros, pmaxListingOps, removeNodesOps, shoppingListingOps, startOfDay, valueBiddingOp,
-  FINAL_URL_SUFFIX, type GrowthSpec, type StarterSpec,
+  addNegativesOps, buildLaunchOperations, budgetOp, cleanKeyword, endDateOp, endOfDay, euDeclarationOps, inBatches, listingBidMicros, listingChangeOps, pmaxListingOps,
+  removeNodesOps, shoppingListingOps, startOfDay, valueBiddingOp, FINAL_URL_SUFFIX, type ExistingNode, type GrowthSpec, type StarterSpec,
 } from '@/lib/google/operations'
+import { CHECK_FIRST_MAX_OPS, createTimeoutMs } from '@/lib/google/launch'
 
 // Operațiile trimise la Google Ads API, verificate pe forma din definițiile v26
 // și din exemplul oficial add_performance_max_retail_campaign.
@@ -21,13 +22,14 @@ const common = {
   negatives: [],
 }
 
+const goals = [{ category: 'PURCHASE', origin: 'WEBSITE' }, { category: 'ADD_TO_CART', origin: 'WEBSITE' }]
+
 const growth: GrowthSpec = {
   ...common, kind: 'performance_max', languageConstant: 'languageConstants/1032',
-  finalUrl: 'https://magazin.ro', listing: { kind: 'all' },
-  goals: [{ category: 'PURCHASE', origin: 'WEBSITE' }, { category: 'ADD_TO_CART', origin: 'WEBSITE' }],
+  finalUrl: 'https://magazin.ro', listing: { kind: 'all' }, goals,
 }
 
-const starter: StarterSpec = { ...common, kind: 'shopping', campaignPriority: 1, listing: { kind: 'all' } }
+const starter: StarterSpec = { ...common, kind: 'shopping', campaignPriority: 1, listing: { kind: 'all' }, goals }
 
 const key = (op: Record<string, unknown>) => Object.keys(op)[0]
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -126,7 +128,11 @@ test('Shopping standard: „Maximizează clicurile" cu plafon, grupul fără ofe
   assert.deepEqual(ops.map(key), [
     'campaignBudgetOperation', 'campaignOperation', 'campaignCriterionOperation', 'campaignCriterionOperation',
     'adGroupOperation', 'adGroupAdOperation', 'adGroupCriterionOperation', 'adGroupCriterionOperation', 'adGroupCriterionOperation',
+    'campaignConversionGoalOperation', 'campaignConversionGoalOperation',
   ])
+  // Ca la PMax: numai cumpărarea pe site e licitabilă, nu și celelalte obiective ale contului (adăugarea în coș)
+  assert.deepEqual(body(ops[9]), { update: { resourceName: 'customers/1234567890/campaignConversionGoals/-2~PURCHASE~WEBSITE', biddable: true }, updateMask: 'biddable' })
+  assert.deepEqual(body(ops[10]), { update: { resourceName: 'customers/1234567890/campaignConversionGoals/-2~ADD_TO_CART~WEBSITE', biddable: false }, updateMask: 'biddable' })
   const c = body(ops[1]).create
   assert.equal(c.advertisingChannelType, 'SHOPPING')
   assert.deepEqual(c.shoppingSetting, { merchantId: '555', feedLabel: 'RO', campaignPriority: 1 })
@@ -198,6 +204,74 @@ test('arborele vechi se scoate de la frunze spre rădăcină', () => {
   assert.equal(order[0], 's1')
   assert.equal(order.at(-1), 'r')
   assert.ok(order.indexOf('s1') < order.indexOf('s'))
+})
+
+// Arborele unei grupe la Shopping, cum îl citește fetchListingNodes: rădăcina, produsele incluse, „restul" exclus
+const R = 'customers/1/adGroupCriteria/5~1'
+const shoppingTree = (items: string[]): ExistingNode[] => [
+  { resourceName: R, parent: null, kind: 'subdivision', itemId: null },
+  ...items.map((id, i) => ({ resourceName: `customers/1/adGroupCriteria/5~${10 + i}`, parent: R, kind: 'included' as const, itemId: id })),
+  { resourceName: 'customers/1/adGroupCriteria/5~2', parent: R, kind: 'excluded', itemId: null },
+]
+
+test('schimbările arborelui: doar produsele care au ieșit se scot și doar cele noi se adaugă, sub aceeași rădăcină', () => {
+  const ops = listingChangeOps('shopping', '1', '5', shoppingTree(['a', 'b']), { kind: 'include_items', item_ids: ['B', 'c'] }, '1000000')!
+  assert.deepEqual(ops.map(o => Object.keys(body(o))[0]), ['remove', 'create'])
+  assert.equal(body(ops[0]).remove, 'customers/1/adGroupCriteria/5~10')
+  const created = body(ops[1]).create
+  assert.deepEqual(created.listingGroup, { type: 'UNIT', caseValue: { productItemId: { value: 'c' } }, parentAdGroupCriterion: R })
+  assert.equal(created.cpcBidMicros, '1000000')
+  assert.equal(created.negative, undefined)
+  assert.equal(created.adGroup, 'customers/1/adGroups/5')
+})
+
+test('schimbările arborelui: nimic de trimis când produsele sunt aceleași', () => {
+  assert.deepEqual(listingChangeOps('shopping', '1', '5', shoppingTree(['a', 'b']), { kind: 'include_items', item_ids: ['b', 'a'] }, '1000000'), [])
+})
+
+test('schimbările arborelui la Performance Max: excluderile noi sunt unități excluse sub rădăcină', () => {
+  const root = 'customers/1/assetGroupListingGroupFilters/7~1'
+  const nodes: ExistingNode[] = [
+    { resourceName: root, parent: null, kind: 'subdivision', itemId: null },
+    { resourceName: 'customers/1/assetGroupListingGroupFilters/7~3', parent: root, kind: 'excluded', itemId: 'x' },
+    { resourceName: 'customers/1/assetGroupListingGroupFilters/7~2', parent: root, kind: 'included', itemId: null },
+  ]
+  const ops = listingChangeOps('performance_max', '1', '7', nodes, { kind: 'exclude_items', item_ids: ['x', 'y'] })!
+  assert.equal(ops.length, 1)
+  assert.deepEqual(body(ops[0]).create, {
+    assetGroup: 'customers/1/assetGroups/7', type: 'UNIT_EXCLUDED', listingSource: 'SHOPPING',
+    caseValue: { productItemId: { value: 'y' } }, parentListingGroupFilter: root,
+  })
+})
+
+test('schimbările arborelui: altă formă decât lista dorită înseamnă arborele refăcut întreg (null)', () => {
+  const tree = shoppingTree(['a'])
+  // Lista dorită este de alt fel (excluderi, nu produse incluse) sau goală
+  assert.equal(listingChangeOps('shopping', '1', '5', tree, { kind: 'exclude_items', item_ids: ['a'] }, '1'), null)
+  assert.equal(listingChangeOps('shopping', '1', '5', tree, { kind: 'include_items', item_ids: [] }, '1'), null)
+  assert.equal(listingChangeOps('shopping', '1', '5', tree, { kind: 'all' }, '1'), null)
+  // Arborele după etichetă (două unități fără produs), o rădăcină care este unitate, un nod adânc, un nod citit fără fel
+  const label: ExistingNode[] = [tree[0], { ...tree[2], kind: 'included' }, tree[2]]
+  assert.equal(listingChangeOps('shopping', '1', '5', label, { kind: 'include_items', item_ids: ['a'] }, '1'), null)
+  assert.equal(listingChangeOps('shopping', '1', '5', [{ resourceName: R, parent: null, kind: 'included', itemId: null }], { kind: 'include_items', item_ids: ['a'] }, '1'), null)
+  assert.equal(listingChangeOps('shopping', '1', '5', [...tree, { resourceName: 'x', parent: 'customers/1/adGroupCriteria/5~10', kind: 'included', itemId: 'z' }], { kind: 'include_items', item_ids: ['a'] }, '1'), null)
+  assert.equal(listingChangeOps('shopping', '1', '5', tree.map(n => ({ ...n, kind: undefined })), { kind: 'include_items', item_ids: ['a'] }, '1'), null)
+  // Un arbore cu doar „restul" nu arată după ce este împărțit
+  assert.equal(listingChangeOps('shopping', '1', '5', shoppingTree([]), { kind: 'include_items', item_ids: ['a'] }, '1'), null)
+})
+
+test('schimbările mari pleacă în cereri de cel mult 5.000 de operații', () => {
+  const ops = listingChangeOps('shopping', '1', '5', shoppingTree(['a']), { kind: 'include_items', item_ids: Array.from({ length: 12_000 }, (_, i) => `p${i}`) }, '1')!
+  assert.equal(ops.length, 12_001)
+  assert.deepEqual(inBatches(ops).map(b => b.length), [5_000, 5_000, 2_001])
+  assert.deepEqual(inBatches([]), [])
+})
+
+test('lansarea: verificarea separată doar la cererile mici, așteptarea crește cu arborele, până la 200 de secunde', () => {
+  assert.equal(CHECK_FIRST_MAX_OPS, 1_000)
+  assert.equal(createTimeoutMs(40), 60_600)
+  assert.equal(createTimeoutMs(6_715), 160_725)
+  assert.equal(createTimeoutMs(50_000), 200_000)
 })
 
 test('perioada campaniei: începutul și sfârșitul ca dată-oră Google, schimbarea sfârșitului', () => {
