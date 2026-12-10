@@ -21,6 +21,25 @@ export async function readAll<T>(fetchPage: (from: number, to: number) => Page<T
   }
 }
 
+/**
+ * Toate rândurile, pe chei: fiecare pagină începe după ultima cheie citită, deci baza de date sare direct acolo din
+ * index. Cu `.range` (OFFSET), pagina a 45-a a unui catalog de 44.000 de oferte trecea întâi prin toate cele de
+ * dinainte (4 s, față de 0,1 s). `fetchPage(după, câte)` = aceeași cerere, cu `.gt(cheie, după)` când `după` nu este
+ * null, ordonată după cheie, cu `.limit(câte)`. Cheia trebuie să fie unică (offer_id într-un magazin). O eroare se aruncă.
+ */
+export async function readAllByKey<T>(keyOf: (row: T) => string, fetchPage: (after: string | null, size: number) => Page<T>): Promise<T[]> {
+  const out: T[] = []
+  let after: string | null = null
+  for (;;) {
+    const { data, error } = await fetchPage(after, PAGE_SIZE)
+    if (error) throw new Error(error.message)
+    const rows = data ?? []
+    out.push(...rows)
+    if (rows.length < PAGE_SIZE) return out
+    after = keyOf(rows[rows.length - 1])
+  }
+}
+
 /** Ca `readAll`, dar o eroare întoarce ce s-a citit până la ea, plus mesajul (pentru citirile opționale). */
 export async function readAllSoft<T>(fetchPage: (from: number, to: number) => Page<T>): Promise<{ data: T[]; error: string | null }> {
   try {

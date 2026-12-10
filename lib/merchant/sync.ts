@@ -13,6 +13,7 @@ import {
   type OfferRef,
 } from '@/lib/merchant/match'
 import { PRICE_REPORT_LIMIT } from '@/lib/merchant/market'
+import { readAllByKey } from '@/lib/ads/read-all'
 
 // =============================================
 // Sincronizarea cu Merchant Center-ul magazinului (cron zilnic și la cerere):
@@ -78,21 +79,18 @@ type OfferRow = OfferRef & {
   merchant_label_pushed: string | null
 }
 
+/** Tot catalogul, pe chei (fiecare pagină după ultima ofertă citită): cu OFFSET, paginile de la coada unui catalog mare treceau întâi prin toate cele de dinainte. */
 async function readOffers(supabase: Supabase, storeId: string): Promise<OfferRow[]> {
-  const all: OfferRow[] = []
-  for (let from = 0; ; from += 1000) {
-    const { data, error } = await supabase.from('commerce_offers')
+  const rows = await readAllByKey<Record<string, unknown>>(o => String(o.offer_id), (after, size) => {
+    const q = supabase.from('commerce_offers')
       .select('offer_id, external_product_id, sku, gtin, url, merchant_cogs_pushed, merchant_label_pushed')
-      .eq('store_id', storeId).order('offer_id').range(from, from + 999)
-    if (error) throw new Error(`commerce_offers: ${error.message}`)
-    for (const o of data ?? []) {
-      all.push({
-        ...o,
-        merchant_cogs_pushed: o.merchant_cogs_pushed === null ? null : Number(o.merchant_cogs_pushed),
-      } as OfferRow)
-    }
-    if (!data || data.length < 1000) return all
-  }
+      .eq('store_id', storeId)
+    return (after === null ? q : q.gt('offer_id', after)).order('offer_id').limit(size)
+  }).catch((err: unknown) => { throw new Error(`commerce_offers: ${err instanceof Error ? err.message : String(err)}`) })
+  return rows.map(o => ({
+    ...o,
+    merchant_cogs_pushed: o.merchant_cogs_pushed === null ? null : Number(o.merchant_cogs_pushed),
+  }) as OfferRow)
 }
 
 /** Câte cereri deodată, ca să nu lovim limitele Merchant API. */

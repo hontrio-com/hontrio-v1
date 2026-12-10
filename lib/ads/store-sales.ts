@@ -1,5 +1,5 @@
 import { createAdminClient } from '@/lib/supabase/admin'
-import { readAll } from '@/lib/ads/read-all'
+import { readAll, readAllByKey } from '@/lib/ads/read-all'
 import { hontrioCampaignId, HONTRIO_UTM_PREFIX } from '@/lib/commerce/attribution'
 import { localToUtcIso, utcToLocal } from '@/lib/commerce/time'
 import type { StoreSales } from '@/lib/ads/optimizer'
@@ -216,8 +216,10 @@ export async function storeSalesByOffer(supabase: Supabase, storeId: string, fro
   // Paginile de intrare se leagă de oferte doar dacă există; adresele tuturor ofertelor se citesc doar atunci
   const offersByPath = new Map<string, string[]>()
   if (orders.some(o => typeof o.attribution?.landing_path === 'string')) {
-    const offers = await readAll<{ offer_id: string; url: string | null }>((a, b) => supabase.from('commerce_offers')
-      .select('offer_id, url').eq('store_id', storeId).order('offer_id').range(a, b))
+    const offers = await readAllByKey<{ offer_id: string; url: string | null }>(o => o.offer_id, (after, size) => {
+      const q = supabase.from('commerce_offers').select('offer_id, url').eq('store_id', storeId)
+      return (after === null ? q : q.gt('offer_id', after)).order('offer_id').limit(size)
+    })
     for (const o of offers) {
       const path = pagePath(o.url)
       if (path) offersByPath.set(path, [...(offersByPath.get(path) ?? []), o.offer_id])

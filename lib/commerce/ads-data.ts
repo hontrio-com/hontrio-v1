@@ -77,47 +77,48 @@ const OFFER_COLUMNS = 'offer_id, title, product_name, variant_title, image_url, 
 export async function loadAdsData(supabase: Supabase, storeId: string): Promise<{ data: AdsData | null; errors: string[] }> {
   const errors: string[] = []
 
-  // Paginile (câte 1.000 de oferte) se citesc câte PARALLEL deodată: la un catalog de 40.000, de câteva ori
-  // mai repede decât una după alta (funcția Vercel așteaptă mai puțin)
+  // Paginile se citesc pe chei (offer_id după ultima cheie citită), direct din index. Cu OFFSET, pagina a 45-a a unui
+  // catalog de 44.000 de oferte trecea întâi prin toate cele de dinainte (4 s, față de 0,1 s), iar o citire întreagă
+  // ținea baza de date ocupată zeci de secunde și încetinea toate paginile. Cheile de început ale paginilor vin dintr-o
+  // singură cerere (migrations/059), deci paginile se citesc tot câte PARALLEL deodată
   async function readOffers(): Promise<Offer[] | null> {
-    const pageAt = (from: number, count: boolean) => supabase.from('commerce_offers')
-      .select(OFFER_COLUMNS, count ? { count: 'exact' } : undefined)
-      .eq('store_id', storeId)
-      .order('offer_id', { ascending: true })
-      .range(from, from + PAGE - 1)
-    const first = await pageAt(0, true)
-    if (first.error) {
-      errors.push(`commerce_offers: ${first.error.message}`)
+    const pageOf = (after: string | null, upTo: string | null) => {
+      let q = supabase.from('commerce_offers').select(OFFER_COLUMNS).eq('store_id', storeId)
+      if (after !== null) q = q.gt('offer_id', after)
+      if (upTo !== null) q = q.lte('offer_id', upTo)
+      return q.order('offer_id', { ascending: true }).limit(PAGE)
+    }
+    // Intervalul (after, upTo]: o pagină, mai multe doar dacă o sincronizare a adăugat oferte între timp
+    async function readRange(after: string | null, upTo: string | null): Promise<Offer[]> {
+      const rows: Offer[] = []
+      for (let from = after; ;) {
+        const { data, error } = await pageOf(from, upTo)
+        if (error) throw new Error(`commerce_offers: ${error.message}`)
+        const page = (data ?? []) as unknown as Offer[]
+        rows.push(...page)
+        const last = page.length ? page[page.length - 1].offer_id : null
+        if (page.length < PAGE || last === upTo) return rows
+        from = last
+      }
+    }
+    // Fără chei (funcția a căzut): un singur interval, citit pagină cu pagină, tot pe chei
+    const bounds = await supabase.rpc('offer_page_bounds', { p_store_id: storeId, p_every: PAGE })
+    const keys = !bounds.error && Array.isArray(bounds.data) ? (bounds.data as string[]) : []
+    const ranges = [...keys, null].map((upTo, i) => [i === 0 ? null : keys[i - 1], upTo] as const)
+    const pages: Offer[][] = []
+    try {
+      for (let i = 0; i < ranges.length; i += PARALLEL) {
+        pages.push(...await Promise.all(ranges.slice(i, i + PARALLEL).map(([after, upTo]) => readRange(after, upTo))))
+      }
+    } catch (err) {
+      errors.push(err instanceof Error ? err.message : String(err))
       return null
     }
-    const pages: unknown[][] = [first.data ?? []]
-    const total = first.count ?? 0
-    const starts: number[] = []
-    for (let from = PAGE; from < total; from += PAGE) starts.push(from)
-    for (let i = 0; i < starts.length; i += PARALLEL) {
-      const batch = await Promise.all(starts.slice(i, i + PARALLEL).map(from => pageAt(from, false)))
-      for (const r of batch) {
-        if (r.error) {
-          errors.push(`commerce_offers: ${r.error.message}`)
-          return null
-        }
-        pages.push(r.data ?? [])
-      }
-    }
-    // Oferte adăugate între numărare și citire (o sincronizare în curs): restul, una după alta
-    for (let from = Math.max(PAGE, starts.length ? starts[starts.length - 1] + PAGE : PAGE); pages[pages.length - 1].length === PAGE; from += PAGE) {
-      const r = await pageAt(from, false)
-      if (r.error) {
-        errors.push(`commerce_offers: ${r.error.message}`)
-        return null
-      }
-      pages.push(r.data ?? [])
-    }
 
-    // O ofertă mutată între pagini (sincronizare în curs) s-ar citi de două ori
+    // Intervalele nu se suprapun; o ofertă scrisă din nou în timpul citirii tot nu trece de două ori
     const seen = new Set<string>()
     const all: Offer[] = []
-    for (const o of pages.flat() as Offer[]) {
+    for (const o of pages.flat()) {
       if (seen.has(o.offer_id)) continue
       seen.add(o.offer_id)
       all.push({
