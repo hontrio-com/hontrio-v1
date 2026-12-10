@@ -21,6 +21,8 @@ export type ActionKind =
   | 'exclude_products' | 'sync_products' | 'add_negatives'
   // Trecerea unei campanii Shopping de pe „Maximizează clicurile" pe licitarea pe vânzări (08.12.2026)
   | 'set_bidding'
+  // Campania licitează doar pe cumpărarea de pe site, ca la lansare (10.12.2026)
+  | 'set_goals'
   // Vechi, din jurnal: de când Hontrio lucra cu marje (nu se mai propun)
   | 'set_target' | 'segment'
 

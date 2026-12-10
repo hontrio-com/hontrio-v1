@@ -5,8 +5,8 @@ import { formatCustomerId, GoogleAdsApiError } from '@/lib/google/ads'
 import { QuotaWait } from '@/lib/google/quota'
 import { storeAdsAccount } from '@/lib/google/accounts'
 import { getAccessTokenForUser, googleAuthMessage, GoogleAuthError } from '@/lib/google/oauth'
-import { normalizeItemId, MAX_LISTING_ITEMS } from '@/lib/google/operations'
-import { fetchCampaignDays, fetchCampaignStates, fetchProductDays, fetchSearchTerms, type CampaignDay, type CampaignState, type ProductDay } from '@/lib/google/reporting'
+import { needsPurchaseGoals, normalizeItemId, MAX_LISTING_ITEMS } from '@/lib/google/operations'
+import { fetchCampaignDays, fetchCampaignGoals, fetchCampaignStates, fetchProductDays, fetchSearchTerms, type CampaignDay, type CampaignState, type ProductDay } from '@/lib/google/reporting'
 import type { Account } from '@/lib/google/launch'
 import { AUDIT_FRESH_MS, purchaseConversions30 } from '@/lib/google/audit'
 import { runAudit } from '@/lib/ads/audit-run'
@@ -400,6 +400,12 @@ async function runPass(supabase: Supabase, storeId: string, opts: { deadline?: n
       } catch (err) {
         logError('autopilot', 'Trecerea pe licitarea pe vânzări n-a mers', { storeId, error: err instanceof Error ? err.message : String(err) })
       }
+      // Apoi obiectivele: cumpărarea de pe site, singura licitabilă, ca la lansare (10.12.2026)
+      try {
+        await toPurchaseGoals(env, google)
+      } catch (err) {
+        logError('autopilot', 'Obiectivele campaniilor n-au putut fi puse la zi', { storeId, error: err instanceof Error ? err.message : String(err) })
+      }
     }
 
     // ── 2. Restul datelor zilei: auditul, cifrele pe produs, termenii de căutare, Merchant Center ──
@@ -711,6 +717,41 @@ async function toValueBidding(env: ApplyEnv, google: Map<string, CampaignState>)
     if (!bidding || !CLICK_BIDDING.has(bidding) || switched.has(c.id)) continue
     const r = await applyAndLog(env, 'set_bidding', c.id, { from: bidding.toLowerCase(), to: 'maximize_conversion_value' }, {
       source: 'autopilot', reason: storedMessage('campaigns.reason_set_bidding'),
+    })
+    if (r.ok) changed++
+  }
+  return changed
+}
+
+/**
+ * Campaniile care licitează pe vânzări licitează doar pe cumpărarea de pe site, ca la lansare. Cele trecute pe
+ * vânzări de set_bidding au rămas pe obiectivele contului: la MNY AROMA cumpărarea nu era licitabilă acolo, deci
+ * Google licita pe valoarea vânzărilor fără nicio vânzare de urmărit. O singură dată fiecare: dacă omul schimbă
+ * apoi obiectivele din Google Ads, alegerea lui rămâne. Un cont fără cumpărare pe site rămâne cum este.
+ * Întoarce câte campanii s-au schimbat.
+ */
+export async function toPurchaseGoals(env: ApplyEnv, google: Map<string, CampaignState>): Promise<number> {
+  const own = env.campaigns.filter(c => (c.status === 'active' || c.status === 'paused') && c.google_campaign_id && inAccount(c, env.acc.customer_id))
+  if (!own.length) return 0
+  const { data: done, error } = await env.supabase.from('ad_actions').select('ad_campaign_id, kind')
+    .eq('store_id', env.store.id).in('kind', ['set_bidding', 'set_goals']).eq('status', 'applied')
+  if (error) {
+    logError('autopilot', 'Obiectivele campaniilor au rămas pentru trecerea următoare', { storeId: env.store.id, error: error.message })
+    return 0
+  }
+  const switched = new Set((done ?? []).filter(r => r.kind === 'set_bidding').map(r => r.ad_campaign_id as string))
+  const fixed = new Set((done ?? []).filter(r => r.kind === 'set_goals').map(r => r.ad_campaign_id as string))
+  // Pe vânzări: după strategia citită din Google sau, la cele trecute chiar acum, după jurnal (harta are strategia veche)
+  const onValue = own.filter(c => !fixed.has(c.id) && (VALUE_BIDDING.has(google.get(c.google_campaign_id!)?.bidding ?? '') || switched.has(c.id)))
+  if (!onValue.length) return 0
+  const goals = await fetchCampaignGoals(env.token, env.acc, onValue.map(c => c.google_campaign_id!))
+  let changed = 0
+  const key = (g: { category: string; origin: string }) => `${g.category}~${g.origin}`
+  for (const c of onValue) {
+    const list = goals.get(c.google_campaign_id!) ?? []
+    if (!needsPurchaseGoals(list)) continue
+    const r = await applyAndLog(env, 'set_goals', c.id, { goals: list.map(key), biddable_before: list.filter(g => g.biddable).map(key) }, {
+      source: 'autopilot', reason: storedMessage('campaigns.reason_set_goals'),
     })
     if (r.ok) changed++
   }

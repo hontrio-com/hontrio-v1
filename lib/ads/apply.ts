@@ -3,8 +3,8 @@ import { storedMessage } from '@/lib/i18n/stored'
 import { logError } from '@/lib/logger'
 import { billableUnitMicros, formatCustomerId, GoogleAdsApiError, mutate, type MutateOperation } from '@/lib/google/ads'
 import {
-  addNegativesOps, brandsChangeOps, budgetOp, campaignStatusOp, endDateOp, endOfDay, firstPart, inBatches, listingBidMicros, listingChangeOps, normalizeItemId,
-  pmaxListingOps, removeTreeOps, shoppingListingOps, treeSize, valueBiddingOp, FINAL_URL_SUFFIX, MAX_LISTING_ITEMS, type ListingSpec, type NegativeKeyword,
+  addNegativesOps, brandsChangeOps, budgetOp, campaignStatusOp, endDateOp, endOfDay, firstPart, inBatches, isPurchaseGoal, listingBidMicros, listingChangeOps, normalizeItemId,
+  pmaxListingOps, purchaseGoalOps, removeTreeOps, shoppingListingOps, treeSize, valueBiddingOp, FINAL_URL_SUFFIX, MAX_LISTING_ITEMS, type ListingSpec, type NegativeKeyword,
 } from '@/lib/google/operations'
 import { ensureRoom } from '@/lib/google/quota'
 import { campaignName, createCampaign, LaunchError, resolveTargeting, type Account } from '@/lib/google/launch'
@@ -215,6 +215,16 @@ export async function applyAction(ctx: ApplyContext, kind: ActionKind, campaignI
       if (x.type !== 'shopping') throw new ApplyError(storedMessage('sync.apply_invalid'))
       await run(token, acc, [valueBiddingOp(acc.customer_id, x.google_campaign_id)])
       await supabase.from('ad_campaigns').update({ cpc_ceiling: null, updated_at: now }).eq('id', x.id)
+      return params
+    }
+    case 'set_goals': {
+      // Campania licitează doar pe cumpărarea de pe site, ca la lansare. `goals` = toate obiectivele ei ('PURCHASE~WEBSITE')
+      const x = needCampaign()
+      const goals = (Array.isArray(params.goals) ? params.goals : [])
+        .filter((k): k is string => typeof k === 'string' && /^[A-Z_]+~[A-Z_]+$/.test(k))
+        .map(k => { const [category, origin] = k.split('~'); return { category, origin } })
+      if (!goals.some(isPurchaseGoal)) throw new ApplyError(storedMessage('sync.apply_invalid'))
+      await run(token, acc, purchaseGoalOps(acc.customer_id, x.google_campaign_id, goals))
       return params
     }
     case 'graduate':

@@ -356,18 +356,31 @@ export function buildLaunchOperations(spec: LaunchSpec): MutateOperation[] {
   }
 
   // Numai cumpărarea pe site e licitabilă în campanie (restul obiectivelor contului, nu), la ambele tipuri
-  for (const g of spec.goals) {
-    ops.push({
-      campaignConversionGoalOperation: {
-        update: {
-          resourceName: `${customerPath(cid)}/campaignConversionGoals/${CAMPAIGN}~${g.category}~${g.origin}`,
-          biddable: g.category === 'PURCHASE' && g.origin === 'WEBSITE',
-        },
-        updateMask: 'biddable',
-      },
-    })
-  }
+  ops.push(...purchaseGoalOps(cid, CAMPAIGN, spec.goals))
   return ops
+}
+
+type Goal = { category: string; origin: string }
+
+/** Cumpărarea de pe site, singurul obiectiv pe care licitează campaniile Hontrio. */
+export const isPurchaseGoal = (g: Goal) => g.category === 'PURCHASE' && g.origin === 'WEBSITE'
+
+/** Obiectivele campaniei: cumpărarea de pe site devine licitabilă, celelalte obiective ale contului rămân doar în rapoarte. */
+export function purchaseGoalOps(cid: string, campaignId: string, goals: Goal[]): MutateOperation[] {
+  return goals.map(g => ({
+    campaignConversionGoalOperation: {
+      update: { resourceName: `${customerPath(cid)}/campaignConversionGoals/${campaignId}~${g.category}~${g.origin}`, biddable: isPurchaseGoal(g) },
+      updateMask: 'biddable',
+    },
+  }))
+}
+
+/**
+ * Campania nu licitează doar pe cumpărarea de pe site: cumpărarea nu este licitabilă sau mai licitează și pe alte
+ * obiective. Un cont fără cumpărare pe site nu are ce repara.
+ */
+export function needsPurchaseGoals(goals: (Goal & { biddable: boolean })[]): boolean {
+  return goals.some(isPurchaseGoal) && !goals.every(g => g.biddable === isPurchaseGoal(g))
 }
 
 /** ID-urile resurselor create, citite din răspunsul lansării (în ordinea operațiilor). */

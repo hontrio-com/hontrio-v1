@@ -2,7 +2,7 @@
 
 import {
   Ban, CalendarRange, Check, CirclePause, CircleStop, FileCheck, Gavel, Link2, PackageX, Pause, Play, RefreshCw, Rocket,
-  ShieldAlert, Sparkles, Split, Target, TrendingUp, Wallet, X, type LucideIcon,
+  ShieldAlert, ShoppingCart, Sparkles, Split, Target, TrendingUp, Wallet, X, type LucideIcon,
 } from 'lucide-react'
 import { useT } from '@/lib/i18n/context'
 import { translateStored } from '@/lib/i18n/stored'
@@ -38,6 +38,7 @@ export const KIND_ICON: Record<string, LucideIcon> = {
   set_end_date: CalendarRange,
   link_merchant: Link2,
   set_bidding: Gavel,
+  set_goals: ShoppingCart,
 }
 
 export const ACTION_STATUS_TONE: Record<ActionItem['status'], Tone> = {

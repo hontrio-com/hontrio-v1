@@ -148,6 +148,34 @@ export async function fetchCampaignStates(token: string, acc: Account, ids: stri
   }))
 }
 
+export type CampaignGoal = { category: string; origin: string; biddable: boolean }
+
+/**
+ * Obiectivele de conversie ale campaniilor Hontrio (ID-ul campaniei → obiectivele ei), cu cele licitabile. Separat de
+ * fetchCampaignStates: oprirea de siguranță nu depinde de citirea asta.
+ */
+export async function fetchCampaignGoals(token: string, acc: Account, ids: string[]): Promise<Map<string, CampaignGoal[]>> {
+  const out = new Map<string, CampaignGoal[]>()
+  const list = idList(ids)
+  if (!list) return out
+  // i18n-ignore: interogare tehnică (GAQL / Merchant Reports)
+  const rows = await search<{ campaign?: { id?: string }; campaignConversionGoal?: { category?: string; origin?: string; biddable?: boolean } }>(token, acc.customer_id, `
+    SELECT campaign.id, campaign_conversion_goal.category, campaign_conversion_goal.origin, campaign_conversion_goal.biddable
+    FROM campaign_conversion_goal
+    WHERE campaign.id IN (${list})`, acc.login_customer_id)
+  for (const r of rows) {
+    const id = r.campaign?.id
+    const g = r.campaignConversionGoal
+    if (!id || !g?.category || !g.origin) continue
+    // Google lasă afară câmpul fals: un obiectiv fără `biddable` nu este licitabil
+    const goal = { category: g.category, origin: g.origin, biddable: g.biddable === true }
+    const known = out.get(String(id))
+    if (known) known.push(goal)
+    else out.set(String(id), [goal])
+  }
+  return out
+}
+
 /**
  * Produsele pe care Google le pune sub brandurile date, cum le vede în Merchant Center (ID → brand, cu litere
  * mici): după ele se calculează arborele pe branduri trimis (exactBrandListing). O singură operație, oricâte

@@ -260,6 +260,10 @@ Unitatea de măsură e **comanda medie** (`economics.aov`): totalul comenzilor d
    null), și cea pe pauză, ca la repornire să liciteze deja pe vânzări. Se face o singură dată pe
    campanie: dacă omul o pune apoi din nou pe clicuri, din Google Ads, alegerea lui rămâne, ca la
    buget sau la stare. Nu se face cât pilotul e oprit de urgență.
+   Apoi obiectivele (10.12.2026): o campanie pe licitarea pe vânzări care nu licitează doar pe
+   cumpărarea de pe site (`campaign_conversion_goal`, PURCHASE~WEBSITE nelicitabil sau alte obiective
+   licitabile) primește obiectivele de la lansare (`set_goals` în jurnal), tot o singură dată pe
+   campanie. Un cont fără cumpărare pe site rămâne cum este.
 2. **Restul datelor:** auditul (dacă e mai vechi de o zi), metricile pe produs, termenii de
    căutare, Merchant Center.
 3. **Bucla** (regulile de mai jos, fără oprirea făcută deja la pasul 1), apoi arborii de produse
